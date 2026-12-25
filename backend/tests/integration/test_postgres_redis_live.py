@@ -26,11 +26,12 @@ def pg_session() -> Generator[Session, None, None]:
         pytest.skip("PSE_TEST_POSTGRES_URL not configured")
     engine = create_engine(PG_URL, future=True)
     Base.metadata.create_all(engine)
-    ddl = generate_postgres_search_ddl(embedding_dimensions=4)
+    ddl = generate_postgres_search_ddl(embedding_dimensions=8)
     with engine.begin() as conn:
         for stmt in ddl.split(";"):
-            clean = stmt.strip()
-            if clean and not clean.startswith("--"):
+            lines = [ln for ln in stmt.splitlines() if not ln.strip().startswith("--")]
+            clean = "\n".join(lines).strip()
+            if clean:
                 conn.execute(text(clean))
     session_factory = sessionmaker(bind=engine, future=True)
     with session_factory() as session:
@@ -67,14 +68,14 @@ def test_live_postgres_pgvector_fts_and_skip_locked_queue(pg_session: Session) -
     vec_store.upsert_embedding(
         pg_session,
         document_id=doc.id,
-        model_name="test-4d",
+        model_name="test-8d",
         model_version="1",
-        vector=[1.0, 0.0, 0.0, 0.0],
+        vector=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     )
     sim_hits = vec_store.search_similar(
         pg_session,
-        query_vector=[0.98, 0.1, 0.0, 0.0],
-        model_name="test-4d",
+        query_vector=[0.98, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        model_name="test-8d",
         model_version="1",
         top_k=5,
     )
