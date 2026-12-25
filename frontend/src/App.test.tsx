@@ -502,4 +502,138 @@ describe('App search workflow', () => {
     expect(screen.getByLabelText('Results per page')).toHaveValue('20');
     expect(screen.getByText(/Mode: hybrid/)).toBeInTheDocument();
   });
+
+  it('supports clickable operator chips, domain cap filter, collapsed count, and offline cache clear', async () => {
+    const seenSearchUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v1/health')) {
+          return new Response(
+            JSON.stringify({
+              status: 'ok',
+              app_name: 'Private Search Engine',
+              version: '0.5.0',
+              database_ok: true,
+              indexed_documents: 3,
+              embeddings_enabled: false,
+              embeddings_available: false,
+              embedding_model: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/settings')) {
+          return new Response(
+            JSON.stringify({
+              default_search_mode: 'keyword',
+              default_page_size: 10,
+              max_page_size: 50,
+              bm25_k1: 1.2,
+              bm25_b: 0.75,
+              rrf_k: 60,
+              keyword_weight: 0.65,
+              semantic_weight: 0.35,
+              freshness_weight: 0.1,
+              safe_search_mode: 'moderate',
+              history_retention_days: 30,
+              embeddings_enabled: false,
+              embeddings_available: false,
+              embedding_model_name: 'BAAI/bge-small-en-v1.5',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/suggest')) {
+          return new Response(JSON.stringify({ query: '', suggestions: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/v1/search')) {
+          seenSearchUrls.push(url);
+          const reqUrl = new URL(url, 'http://localhost');
+          const mpd = Number(reqUrl.searchParams.get('max_per_domain') || 0);
+          return new Response(
+            JSON.stringify({
+              query: reqUrl.searchParams.get('q') || '',
+              normalized_query: 'bm25',
+              requested_mode: 'keyword',
+              effective_mode: 'keyword',
+              total_results: mpd === 1 ? 2 : 3,
+              collapsed_count: mpd === 1 ? 1 : 0,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              duration_ms: 1.2,
+              results: [
+                {
+                  document_id: 1,
+                  url: 'https://ir.example.org/one',
+                  normalized_url: 'https://ir.example.org/one',
+                  canonical_url: null,
+                  domain: 'ir.example.org',
+                  title: 'Signal Bar Doc',
+                  title_segments: [{ text: 'Signal Bar Doc', highlighted: false }],
+                  snippet_segments: [{ text: 'BM25 ranking details.', highlighted: false }],
+                  meta_description: 'BM25 ranking details.',
+                  language: 'en',
+                  author: null,
+                  published_at: null,
+                  crawled_at: '2026-12-25T00:00:00Z',
+                  word_count: 10,
+                  score: 2.5,
+                  explanation: {
+                    mode: 'keyword',
+                    final_score: 2.5,
+                    bm25_score: 1.8,
+                    bm25_k1: 1.2,
+                    bm25_b: 0.75,
+                    term_breakdown: [],
+                    semantic_similarity: null,
+                    rrf_keyword_rank: null,
+                    rrf_semantic_rank: null,
+                    rrf_score: null,
+                    title_match_ratio: 1,
+                    headings_match_ratio: 0,
+                    exact_phrase_match: false,
+                    freshness_score: 0.9,
+                    domain_boost: 0,
+                    query_coverage_ratio: 1,
+                    signals_summary: ['BM25 lexical relevance score 1.800'],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    window.history.replaceState({}, '', '/');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'intitle:' }));
+    const input = screen.getByRole('combobox');
+    expect(input).toHaveValue('intitle:');
+    fireEvent.change(input, { target: { value: 'intitle:bm25' } });
+    fireEvent.click(screen.getByRole('button', { name: /^search$/i }));
+    expect(await screen.findByText('Signal Bar Doc')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Why ranked: Signal Bar Doc/i }));
+    expect(screen.getByLabelText('Normalized signal bars')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Filters/i }));
+    fireEvent.change(screen.getByLabelText('Max results per domain'), { target: { value: '1' } });
+    expect(await screen.findByText(/1 collapsed by domain cap/i)).toBeInTheDocument();
+    expect(seenSearchUrls.some((u) => u.includes('max_per_domain=1'))).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open search settings/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Clear Offline Cache/i }));
+    expect(
+      await screen.findByText(/Offline cache API is unavailable|Cleared offline cached/i),
+    ).toBeInTheDocument();
+  });
 });

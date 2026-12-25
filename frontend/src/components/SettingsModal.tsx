@@ -56,6 +56,7 @@ export function SettingsModal({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [offlineCacheCount, setOfflineCacheCount] = useState<number | null>(null);
 
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -78,6 +79,13 @@ export function SettingsModal({
       if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      void window.caches
+        .open('pse-search-v5')
+        .then((cache) => cache.keys())
+        .then((keys) => setOfflineCacheCount(keys.length))
+        .catch(() => setOfflineCacheCount(null));
+    }
     return () => {
       window.removeEventListener('keydown', onKey);
       previousFocusRef.current?.focus();
@@ -441,6 +449,33 @@ export function SettingsModal({
                 className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs hover:bg-[var(--surface-muted)]"
               >
                 Reset Local Filters
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && 'caches' in window) {
+                    void window.caches
+                      .keys()
+                      .then((keys) =>
+                        Promise.all(
+                          keys
+                            .filter((k) => k.startsWith('pse-search-'))
+                            .map((k) => caches.delete(k)),
+                        ),
+                      )
+                      .then(() => {
+                        setOfflineCacheCount(0);
+                        setStatusMessage('Cleared offline cached search responses.');
+                      })
+                      .catch(() => setErrorMessage('Unable to clear offline cache.'));
+                  } else {
+                    setStatusMessage('Offline cache API is unavailable in this browser.');
+                  }
+                }}
+                className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs hover:bg-[var(--surface-muted)]"
+              >
+                Clear Offline Cache
+                {offlineCacheCount !== null ? ` (${offlineCacheCount})` : ''}
               </button>
             </div>
 

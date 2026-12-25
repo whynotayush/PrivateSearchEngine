@@ -15,12 +15,16 @@ from app.retrieval.keyword_retriever import (
     SearchFilters,
     _matches_phrase_any_field,
     _positioned_list_to_map,
+    matches_field_operators,
 )
 from app.retrieval.query_parser import ParsedQuery
 from app.retrieval.result_merger import merge_with_rrf
 from app.retrieval.semantic_retriever import SemanticRetriever
 
-_FILTER_TOKEN_RE = re.compile(r"(?:^|\s)(?:site|domain|lang):[^\s)]+", re.IGNORECASE)
+_FILTER_TOKEN_RE = re.compile(
+    r'(?:^|\s)-?(?:site|domain|lang|intitle|inurl):(?:"[^"]*"|[^\s)]+)',
+    re.IGNORECASE,
+)
 _NEG_PHRASE_RE = re.compile(r'(?:^|\s)-"[^"]*"')
 _NEG_TERM_RE = re.compile(r"(?:^|\s)-[^\s)]+")
 _BOOL_OP_RE = re.compile(r"\b(?:AND|OR)\b")
@@ -81,6 +85,9 @@ class HybridRetriever:
             parsed_query.must_not_terms
             or parsed_query.excluded_phrases
             or parsed_query.excluded_phrase_offsets
+            or parsed_query.excluded_domains
+            or parsed_query.title_terms
+            or parsed_query.url_terms
         )
         if not has_exclusions:
             return candidates
@@ -112,6 +119,8 @@ class HybridRetriever:
         analyzer = self.keyword_retriever.analyzer
         for cand in candidates:
             doc = cand.document
+            if not matches_field_operators(doc, cand.domain_host, parsed_query, analyzer):
+                continue
             if doc.id in excluded_ids:
                 continue
             if excluded_offsets:

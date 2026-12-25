@@ -16,6 +16,8 @@ interface FiltersBarProps {
   onSortChange: (value: SortOrder) => void;
   safeSearch: SafeSearchMode;
   onSafeSearchChange: (value: SafeSearchMode) => void;
+  maxPerDomain?: number;
+  onMaxPerDomainChange?: (value: number) => void;
   onApply?: () => void;
   onReset: () => void;
 }
@@ -36,6 +38,8 @@ export function FiltersBar({
   onSortChange,
   safeSearch,
   onSafeSearchChange,
+  maxPerDomain = 0,
+  onMaxPerDomainChange,
   onApply,
   onReset,
 }: FiltersBarProps) {
@@ -132,7 +136,7 @@ export function FiltersBar({
           />
         </label>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-2">
           <label className="flex flex-col gap-1 text-xs">
             <span className="font-medium text-[var(--fg-muted)]">Sort</span>
             <select
@@ -155,6 +159,21 @@ export function FiltersBar({
               <option value="off">Off</option>
               <option value="moderate">Moderate</option>
               <option value="strict">Strict</option>
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="font-medium text-[var(--fg-muted)]">Per domain</span>
+            <select
+              aria-label="Max results per domain"
+              value={maxPerDomain}
+              onChange={(e) => onMaxPerDomainChange?.(Number(e.target.value))}
+              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-xs text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
+            >
+              <option value={0}>All</option>
+              <option value={1}>1</option>
+              <option value={2}>2</option>
+              <option value={3}>3</option>
             </select>
           </label>
         </div>

@@ -65,6 +65,7 @@ function readInitialUrlState() {
       domain: '',
       language: '',
       sort: 'relevance' as SortOrder,
+      maxPerDomain: 0,
     };
   }
   const params = new URLSearchParams(window.location.search);
@@ -79,7 +80,20 @@ function readInitialUrlState() {
   const domain = params.get('domain') || '';
   const language = params.get('lang') || '';
   const sort: SortOrder = params.get('sort') === 'date' ? 'date' : 'relevance';
-  return { q, mode, hasModeOverride, page, pageSize, hasSizeOverride, domain, language, sort };
+  const rawMpd = Number(params.get('mpd'));
+  const maxPerDomain = Number.isInteger(rawMpd) && rawMpd >= 1 && rawMpd <= 10 ? rawMpd : 0;
+  return {
+    q,
+    mode,
+    hasModeOverride,
+    page,
+    pageSize,
+    hasSizeOverride,
+    domain,
+    language,
+    sort,
+    maxPerDomain,
+  };
 }
 
 export function App() {
@@ -97,10 +111,12 @@ export function App() {
   const [dateTo, setDateTo] = useState('');
   const [sort, setSort] = useState<SortOrder>(initialUrl.sort);
   const [safeSearch, setSafeSearch] = useState<SafeSearchMode>('moderate');
+  const [maxPerDomain, setMaxPerDomain] = useState<number>(initialUrl.maxPerDomain);
   const [page, setPage] = useState(initialUrl.page);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
+  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [corpusOpen, setCorpusOpen] = useState(false);
@@ -134,6 +150,7 @@ export function App() {
       language: string;
       sort: SortOrder;
       pageSize: number;
+      maxPerDomain?: number;
     }) => {
       if (typeof window === 'undefined') return;
       const url = new URL(window.location.href);
@@ -148,6 +165,11 @@ export function App() {
         else url.searchParams.delete('lang');
         if (params.sort !== 'relevance') url.searchParams.set('sort', params.sort);
         else url.searchParams.delete('sort');
+        if (params.maxPerDomain && params.maxPerDomain > 0) {
+          url.searchParams.set('mpd', String(params.maxPerDomain));
+        } else {
+          url.searchParams.delete('mpd');
+        }
       } else {
         url.search = '';
       }
@@ -196,12 +218,15 @@ export function App() {
       });
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
+    const onSwUpdate = () => setSwUpdateAvailable(true);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('pse-sw-update', onSwUpdate);
     return () => {
       active = false;
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('pse-sw-update', onSwUpdate);
     };
   }, []);
 
@@ -218,6 +243,7 @@ export function App() {
         sort?: SortOrder;
         safeSearch?: SafeSearchMode;
         pageSize?: number;
+        maxPerDomain?: number;
       },
       options?: { scrollToTop?: boolean },
     ) => {
@@ -236,6 +262,7 @@ export function App() {
       const activeSort = overrideFilters?.sort ?? sort;
       const activeSafe = overrideFilters?.safeSearch ?? safeSearch;
       const activePageSize = overrideFilters?.pageSize ?? pageSize;
+      const activeMpd = overrideFilters?.maxPerDomain ?? maxPerDomain;
 
       setSubmittedQuery(trimmed);
       setPage(targetPage);
@@ -250,6 +277,7 @@ export function App() {
         language: activeLang,
         sort: activeSort,
         pageSize: activePageSize,
+        maxPerDomain: activeMpd,
       });
 
       try {
@@ -265,6 +293,7 @@ export function App() {
             date_to: activeDateTo || undefined,
             sort: activeSort,
             safe_search: activeSafe,
+            max_per_domain: activeMpd > 0 ? activeMpd : undefined,
             explain: true,
           },
           controller.signal,
@@ -292,7 +321,19 @@ export function App() {
         }
       }
     },
-    [mode, domain, language, dateFrom, dateTo, sort, safeSearch, pageSize, addEntry, syncUrlParams],
+    [
+      mode,
+      domain,
+      language,
+      dateFrom,
+      dateTo,
+      sort,
+      safeSearch,
+      pageSize,
+      maxPerDomain,
+      addEntry,
+      syncUrlParams,
+    ],
   );
 
   useEffect(() => {
@@ -314,6 +355,7 @@ export function App() {
         language: initialUrl.language || undefined,
         sort: initialUrl.sort,
         safe_search: 'moderate',
+        max_per_domain: initialUrl.maxPerDomain > 0 ? initialUrl.maxPerDomain : undefined,
         explain: true,
       },
       controller.signal,
@@ -357,6 +399,7 @@ export function App() {
     setSafeSearch(nextSafe);
     setMode(nextMode);
     setPageSize(nextSize);
+    setMaxPerDomain(0);
     if (submittedQuery) {
       void executeSearch(submittedQuery, 1, {
         domain: '',
@@ -367,6 +410,7 @@ export function App() {
         safeSearch: nextSafe,
         mode: nextMode,
         pageSize: nextSize,
+        maxPerDomain: 0,
       });
     }
   };
@@ -567,6 +611,22 @@ export function App() {
       </header>
 
       <main id="main-content" className="mx-auto max-w-5xl px-4 py-8">
+        {swUpdateAvailable && (
+          <div
+            role="status"
+            className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 py-2 text-xs text-[var(--fg)]"
+          >
+            <span>A new app version is ready offline.</span>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-lg bg-[var(--accent)] px-3 py-1 font-medium text-[var(--accent-fg)]"
+            >
+              Reload
+            </button>
+          </div>
+        )}
+
         {!isOnline && (
           <div
             role="status"
@@ -610,24 +670,31 @@ export function App() {
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
               <span>Operators:</span>
-              <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono">
-                "exact phrase"
-              </code>
-              <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono">
-                AND / OR
-              </code>
-              <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono">
-                -exclude
-              </code>
-              <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono">
-                prefix*
-              </code>
-              <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono">
-                site:domain.org
-              </code>
-              <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono">
-                !kw / !hyb / !date
-              </code>
+              {[
+                { label: '"exact phrase"', insert: '""' },
+                { label: 'site:', insert: 'site:' },
+                { label: '-site:', insert: '-site:' },
+                { label: 'intitle:', insert: 'intitle:' },
+                { label: 'inurl:', insert: 'inurl:' },
+                { label: 'lang:', insert: 'lang:en' },
+                { label: '-exclude', insert: '-' },
+                { label: '!kw', insert: '!kw' },
+                { label: '!hyb', insert: '!hyb' },
+                { label: '!date', insert: '!date' },
+              ].map((op) => (
+                <button
+                  key={op.label}
+                  type="button"
+                  onClick={() =>
+                    setQuery(
+                      (prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${op.insert}`,
+                    )
+                  }
+                  className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                >
+                  {op.label}
+                </button>
+              ))}
             </div>
 
             {filtersOpen && (
@@ -648,6 +715,8 @@ export function App() {
                   onSortChange={setSort}
                   safeSearch={safeSearch}
                   onSafeSearchChange={setSafeSearch}
+                  maxPerDomain={maxPerDomain}
+                  onMaxPerDomainChange={setMaxPerDomain}
                   onReset={handleResetFilters}
                 />
               </div>
@@ -716,6 +785,11 @@ export function App() {
                   setSafeSearch(nextSafe);
                   void executeSearch(submittedQuery, 1, { safeSearch: nextSafe });
                 }}
+                maxPerDomain={maxPerDomain}
+                onMaxPerDomainChange={(nextMpd) => {
+                  setMaxPerDomain(nextMpd);
+                  void executeSearch(submittedQuery, 1, { maxPerDomain: nextMpd });
+                }}
                 onApply={() => void executeSearch(submittedQuery, 1)}
                 onReset={handleResetFilters}
               />
@@ -733,6 +807,8 @@ export function App() {
                   {searchResponse.duration_ms.toFixed(2)} ms · Mode: {searchResponse.effective_mode}
                   {searchResponse.requested_mode !== searchResponse.effective_mode &&
                     ` (requested ${searchResponse.requested_mode})`}
+                  {(searchResponse.collapsed_count ?? 0) > 0 &&
+                    ` · ${searchResponse.collapsed_count} collapsed by domain cap`}
                 </span>
               ) : null}
 
@@ -750,6 +826,7 @@ export function App() {
                         date_to: dateTo || undefined,
                         sort,
                         safe_search: safeSearch,
+                        max_per_domain: maxPerDomain > 0 ? maxPerDomain : undefined,
                       })}
                       download="search-results.json"
                       className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] hover:bg-[var(--surface-muted)]"
@@ -768,6 +845,7 @@ export function App() {
                         date_to: dateTo || undefined,
                         sort,
                         safe_search: safeSearch,
+                        max_per_domain: maxPerDomain > 0 ? maxPerDomain : undefined,
                       })}
                       download="search-results.csv"
                       className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] hover:bg-[var(--surface-muted)]"

@@ -11,7 +11,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.crawler.feed_parser import discover_feed_urls, parse_feed_xml
 from app.crawler.fetcher import FetchError, FetchResult, SafeHttpFetcher
+from app.crawler.js_renderer import IsolatedJsRendererClient, JsRendererError, looks_like_js_shell
 from app.crawler.policies import CrawlPolicy, is_domain_permitted
 from app.crawler.robots import RobotsPolicy, extract_meta_robots_directives, parse_robots_txt
 from app.crawler.sitemap import parse_sitemap_xml
@@ -45,12 +47,14 @@ class CrawlerEngine:
         policy: CrawlPolicy,
         resolver: DNSResolver | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        js_renderer: IsolatedJsRendererClient | None = None,
     ) -> None:
         self.db = db
         self.user_agent = user_agent
         self.policy = policy
         self.resolver = resolver
         self.transport = transport
+        self.js_renderer = js_renderer
         self._robots_cache: dict[RobotsCacheKey, RobotsPolicy] = {}
 
     async def _get_robots_policy(
@@ -220,6 +224,67 @@ class CrawlerEngine:
                 added += 1
         return added
 
+    async def _discover_from_feeds(
+        self,
+        *,
+        fetcher: SafeHttpFetcher,
+        frontier: UrlFrontier,
+        feed_urls: list[str],
+        origin_host: str,
+        origin_robots: RobotsPolicy,
+        delay_seconds: float,
+        enqueue_cap: int,
+        next_depth: int,
+    ) -> int:
+        """Fetch RSS/Atom feeds responsibly and enqueue permitted article URLs."""
+        if not feed_urls or self.policy.max_depth < 1:
+            return 0
+        discovered = 0
+        for feed_url in feed_urls[:3]:
+            if frontier.seen_count >= enqueue_cap:
+                break
+            try:
+                norm_feed = normalize_url(feed_url)
+                feed_parts = urlsplit(norm_feed)
+                feed_host = extract_host(norm_feed)
+                if not is_domain_permitted(feed_host, self.policy):
+                    continue
+                if feed_host != origin_host and not self.policy.allowed_domains:
+                    continue
+            except ValueError:
+                continue
+            feed_robots = (
+                origin_robots
+                if feed_host == origin_host
+                else (
+                    await self._get_robots_policy(
+                        fetcher, feed_parts.scheme, feed_host, feed_parts.port
+                    )
+                )[0]
+            )
+            if self.policy.respect_robots and not feed_robots.can_fetch(norm_feed):
+                continue
+            if delay_seconds > 0:
+                await asyncio.sleep(min(delay_seconds, 2.0))
+            xml_text = await fetcher.fetch_feed_xml(norm_feed)
+            frontier.delay_host(feed_host, delay_seconds)
+            if not xml_text:
+                continue
+            parsed_feed = parse_feed_xml(xml_text, max_urls=enqueue_cap)
+            for entry_url in parsed_feed.entry_urls:
+                if frontier.seen_count >= enqueue_cap:
+                    break
+                try:
+                    norm_entry = normalize_url(entry_url, base_url=norm_feed)
+                    entry_host = extract_host(norm_entry)
+                except ValueError:
+                    continue
+                if is_domain_permitted(entry_host, self.policy) and frontier.enqueue(
+                    entry_url, norm_entry, depth=next_depth
+                ):
+                    discovered += 1
+        return discovered
+
     def _is_stop_requested(self, job_id: int) -> bool:
         with self.db.session() as session:
             job = CrawlJobRepository(session).get_job(job_id)
@@ -279,6 +344,7 @@ class CrawlerEngine:
         failed_count = 0
         stopped = False
         sitemaps_checked: set[RobotsCacheKey] = set()
+        feeds_checked: set[str] = set()
         link_enqueue_cap = max(self.policy.max_pages * 10, 200)
 
         for raw_seed in seed_urls:
@@ -537,12 +603,63 @@ class CrawlerEngine:
                                 continue
                     return
 
+                if (
+                    self.js_renderer is not None
+                    and not (self.policy.respect_robots and page_noindex)
+                    and looks_like_js_shell(result.html)
+                ):
+                    try:
+                        rendered = await self.js_renderer.render_html(result.final_url)
+                        if rendered.strip():
+                            result = FetchResult(
+                                requested_url=result.requested_url,
+                                final_url=result.final_url,
+                                normalized_final_url=result.normalized_final_url,
+                                status_code=result.status_code,
+                                content_type=result.content_type,
+                                content_length=len(rendered.encode("utf-8")),
+                                html=rendered,
+                                redirect_chain=result.redirect_chain,
+                                duration_ms=result.duration_ms,
+                                etag=result.etag,
+                                last_modified=result.last_modified,
+                                not_modified=result.not_modified,
+                                x_robots_noindex=result.x_robots_noindex,
+                                x_robots_nofollow=result.x_robots_nofollow,
+                            )
+                    except JsRendererError as exc:
+                        logger.warning(
+                            "Optional JS render fallback to static HTML for %s: %s",
+                            result.final_url,
+                            exc,
+                        )
+
                 discovered_links = await on_page_fetched(result, final_domain_id)
                 indexed_count += 1
 
                 if item_depth < self.policy.max_depth and not (
                     self.policy.respect_robots and page_nofollow
                 ):
+                    feed_candidates = [
+                        furl
+                        for furl in discover_feed_urls(result.html, base_url=result.final_url)
+                        if furl not in feeds_checked
+                    ]
+                    if feed_candidates:
+                        for furl in feed_candidates[:3]:
+                            feeds_checked.add(furl)
+                        discovered_count += await self._discover_from_feeds(
+                            fetcher=fetcher,
+                            frontier=frontier,
+                            feed_urls=feed_candidates,
+                            origin_host=final_host,
+                            origin_robots=final_robots
+                            if result.normalized_final_url != item_norm
+                            else robots_policy,
+                            delay_seconds=domain_delay,
+                            enqueue_cap=link_enqueue_cap,
+                            next_depth=item_depth + 1,
+                        )
                     for link in discovered_links:
                         if frontier.seen_count >= link_enqueue_cap:
                             break

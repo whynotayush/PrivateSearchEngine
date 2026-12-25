@@ -2,6 +2,22 @@
 
 All notable changes to Private Search Engine are documented in this file.
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- **Reliable Atomic Crawl Queues (`app/crawler/queue_backend.py`)**: Upgraded `PersistentSQLQueue` to use SQL `func.count`, PostgreSQL `FOR UPDATE SKIP LOCKED`, SQLite atomic conditional `UPDATE ... WHERE status='queued'` claim retries, and `requeue_stale()` crash recovery. Upgraded `RedisListQueue` from lossy `LPOP` to at-least-once `LMOVE` queue → processing list + `LREM` ack + `requeue_processing()` + DLQ.
+- **PostgreSQL / `pgvector` Runtime Adapters & Live CI Services (`app/embeddings/pgvector_store.py`, `app/retrieval/postgres_fts_retriever.py`, `tests/integration/test_postgres_redis_live.py`)**: Parameterized `PgVectorStore` (`format_pgvector_literal`, upsert/delete/cosine HNSW search), static parameterized `PostgresFtsRetriever` (`websearch_to_tsquery` + `ts_rank_cd`), and new GitHub Actions `postgres-redis-integration` job exercising live `pgvector/pgvector:pg16` and `redis:7-alpine`.
+- **Distributed Redis Rate Limiter (`app/security/rate_limiting.py`, `app/main.py`)**: Pluggable `RateLimitBackend` protocol with optional sorted-set sliding-window `RedisRateLimitStore` automatically enabled when `queue_backend="redis"` and `redis_url` is set.
+- **RSS/Atom Feed Discovery & JS-Render Sidecar Wiring (`app/crawler/feed_parser.py`, `app/crawler/js_renderer.py`, `app/crawler/scheduler.py`)**: XXE-safe RSS 2.0 / RDF / Atom parser discovering `<link rel="alternate">` feeds inside `CrawlerEngine`, plus `looks_like_js_shell()` SPA detection gating optional `IsolatedJsRendererClient` rendering with graceful fallback to static HTML.
+- **Field Operators & Domain Diversity (`app/retrieval/query_parser.py`, `keyword_retriever.py`, `hybrid_retriever.py`, `search_service.py`)**: Added `intitle:` (single word & quoted phrase), `inurl:`, `-site:`/`-domain:`, and `max_per_domain` (returning `collapsed_count` and synced to `/api/v1/export` and URL `mpd=`).
+- **Expanded 24-Document / 12-Query IR Evaluation (`benchmarks/ir_eval.py`)**: Now reports `MRR`, `MAP`, `P@3`, `R@5`, `NDCG@5`, and `NDCG@10` across 6 pipelines including `hybrid_rrf_reranked_diverse`.
+- **Frontend Power-User UX & TypeScript `6.0.3`**: Upgraded `typescript` to `6.0.3` (Dependabot PR `#8`); added clickable home-screen operator chips, normalized signal breakdown bars inside `Why ranked`, `Max per domain` filter control + collapsed count notice, PWA `pse-sw-update` reload toast, and **Clear Offline Cache** inspector/wipe in `SettingsModal` (`sw.js` `v5`).
+- **Clean-Room Cross-Browser MV3 Extension `v0.5.0`, Packaging & SBOM**: Added original PNG icons (`16`/`48`/`128`), unified `background.scripts` + `background.service_worker` worker (`background.js`), address-bar omnibox keyword `pse`, right-click selection search & scoped `crawl`-key queueing, reproducible `scripts/package_extension.py` (`.zip`/`.xpi`), zero-dependency CycloneDX 1.5 generator `scripts/generate_sbom.py`, and `docs/06-cross-device-pwa-and-extension.md`.
+
+### Fixed
+- Eliminated Ruff `S608` from `PostgresFtsRetriever` via static parameterized SQL predicates.
+- Resolved `scripts/validate_extension.mjs` paths relative to repository root (`import.meta.url`).
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

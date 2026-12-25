@@ -1,10 +1,13 @@
-"""Rate limiting, request size capping, and HTTP security header middleware."""
+"""Rate limiting (in-memory & optional Redis), request size cap, and security headers."""
 
 from __future__ import annotations
 
+import importlib
 import time
+import uuid
 from collections import defaultdict, deque
 from threading import Lock
+from typing import Any, Protocol
 
 from fastapi import Request, Response, status
 from fastapi.responses import JSONResponse
@@ -12,6 +15,14 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.types import ASGIApp
 
 _MAX_RATE_LIMIT_BUCKETS = 10_000
+
+
+class RateLimitBackend(Protocol):
+    """Protocol for single-node in-memory or shared Redis sliding-window rate limiters."""
+
+    def check(self, client_key: str, bucket: str, limit: int) -> tuple[bool, int]: ...
+
+    def reset(self) -> None: ...
 
 
 class SlidingWindowRateLimiter:
@@ -58,6 +69,68 @@ class SlidingWindowRateLimiter:
             self._events.clear()
 
 
+class RedisRateLimitStore:
+    """Distributed sliding-window rate limiter backed by Redis sorted sets (lazy import)."""
+
+    def __init__(
+        self,
+        *,
+        redis_url: str = "",
+        window_seconds: int = 60,
+        key_prefix: str = "pse:rl",
+        client: Any | None = None,
+    ) -> None:
+        self.window_seconds = window_seconds
+        self.key_prefix = key_prefix
+        if client is not None:
+            self._client: Any = client
+        else:
+            if not redis_url:
+                raise ValueError("PSE_REDIS_URL must be set when using RedisRateLimitStore")
+            try:
+                redis_mod: Any = importlib.import_module("redis")
+                self._client = redis_mod.Redis.from_url(redis_url, decode_responses=True)
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Optional dependency 'redis' is not installed; use in-memory limiter."
+                ) from exc
+
+    def _bucket_key(self, client_key: str, bucket: str) -> str:
+        return f"{self.key_prefix}:{bucket}:{client_key}"
+
+    def check(self, client_key: str, bucket: str, limit: int) -> tuple[bool, int]:
+        now = time.time()
+        cutoff = now - self.window_seconds
+        redis_key = self._bucket_key(client_key, bucket)
+        member = f"{now:.6f}:{uuid.uuid4().hex[:8]}"
+
+        pipe = self._client.pipeline()
+        pipe.zremrangebyscore(redis_key, 0, cutoff)
+        pipe.zcard(redis_key)
+        results = pipe.execute()
+        current_count = int(results[1] or 0)
+        if current_count >= limit:
+            oldest = self._client.zrange(redis_key, 0, 0, withscores=True)
+            if oldest:
+                oldest_ts = float(oldest[0][1])
+                retry_after = max(1, int(self.window_seconds - (now - oldest_ts)) + 1)
+            else:
+                retry_after = max(1, self.window_seconds)
+            return False, retry_after
+
+        add_pipe = self._client.pipeline()
+        add_pipe.zadd(redis_key, {member: now})
+        add_pipe.expire(redis_key, self.window_seconds + 5)
+        add_pipe.execute()
+        return True, 0
+
+    def reset(self) -> None:
+        if hasattr(self._client, "scan_iter"):
+            keys = list(self._client.scan_iter(match=f"{self.key_prefix}:*"))
+            if keys:
+                self._client.delete(*keys)
+
+
 class SecurityMiddleware(BaseHTTPMiddleware):
     """Enforce request size limits, sliding-window rate limits, and security response headers."""
 
@@ -66,7 +139,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         app: ASGIApp,
         *,
         max_body_bytes: int,
-        rate_limiter: SlidingWindowRateLimiter,
+        rate_limiter: RateLimitBackend,
         search_limit_per_min: int,
         admin_limit_per_min: int,
         api_prefix: str = "/api/v1",

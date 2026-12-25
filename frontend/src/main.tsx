@@ -5,9 +5,22 @@ import './styles/index.css';
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js').catch(() => {
-      // Service worker registration is optional in non-HTTPS/restricted contexts
-    });
+    void navigator.serviceWorker
+      .register('/sw.js')
+      .then((registration) => {
+        registration.addEventListener('updatefound', () => {
+          const worker = registration.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              window.dispatchEvent(new CustomEvent('pse-sw-update'));
+            }
+          });
+        });
+      })
+      .catch(() => {
+        // Service worker registration is optional in non-HTTPS/restricted contexts
+      });
   });
 }
 

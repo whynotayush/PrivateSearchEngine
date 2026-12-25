@@ -3,10 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import httpx
 
 from app.security.network_safety import DNSResolver, UnsafeTargetError, validate_url_target
+
+_SCRIPT_TAG_RE = re.compile(r"<script\b", re.IGNORECASE)
+_STRIP_BLOCKS_RE = re.compile(
+    r"<(script|style|noscript|svg)\b[^>]*>.*?</\1>|<[^>]+>",
+    re.IGNORECASE | re.DOTALL,
+)
+_SPA_ROOT_RE = re.compile(
+    r'id\s*=\s*["\'](?:root|app|__next|__nuxt|svelte)["\']',
+    re.IGNORECASE,
+)
+
+
+def looks_like_js_shell(html: str, *, min_text_chars: int = 120) -> bool:
+    """Heuristically detect thin client-side SPA shells needing headless rendering."""
+    if not html or not _SCRIPT_TAG_RE.search(html):
+        return False
+    if not _SPA_ROOT_RE.search(html):
+        return False
+    visible = " ".join(_STRIP_BLOCKS_RE.sub(" ", html).split())
+    return len(visible) < min_text_chars
 
 
 class JsRendererError(RuntimeError):

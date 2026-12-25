@@ -13,7 +13,10 @@ from app.security.validation import (
     validate_language_filter,
 )
 
-_TOKEN_SCAN_RE = re.compile(r'([+-]?"[^"]*"|\(|\)|\S+)')
+_TOKEN_SCAN_RE = re.compile(
+    r'((?:intitle|inurl):"[^"]*"|[+-]?"[^"]*"|\(|\)|\S+)',
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,11 +75,19 @@ class ParsedQuery:
     expr: QueryExpr | None = None
     exact_phrase_offsets: tuple[tuple[tuple[str, int], ...], ...] = ()
     excluded_phrase_offsets: tuple[tuple[tuple[str, int], ...], ...] = ()
+    excluded_domains: tuple[str, ...] = ()
+    title_terms: tuple[str, ...] = ()
+    url_terms: tuple[str, ...] = ()
 
     @property
     def is_empty(self) -> bool:
         return self.expr is None and not (
-            self.all_positive_terms or self.exact_phrases or self.prefix_terms or self.or_groups
+            self.all_positive_terms
+            or self.exact_phrases
+            or self.prefix_terms
+            or self.or_groups
+            or self.title_terms
+            or self.url_terms
         )
 
 
@@ -226,6 +237,9 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
     prefix_terms: list[str] = []
     inline_domain: str | None = None
     inline_language: str | None = None
+    excluded_domains: list[str] = []
+    title_terms: list[str] = []
+    url_terms: list[str] = []
 
     has_explicit_and = False
     has_explicit_or = False
@@ -250,12 +264,39 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
             continue
 
         lower_part = part.lower()
+        if lower_part.startswith(("-site:", "-domain:")):
+            _, _, candidate_domain = part.partition(":")
+            validated = validate_domain_filter(candidate_domain)
+            if not validated:
+                raise ValueError("Inline -site:/-domain: filter must specify a valid hostname.")
+            if validated not in excluded_domains:
+                excluded_domains.append(validated)
+            continue
+
         if lower_part.startswith(("site:", "domain:")):
             _, _, candidate_domain = part.partition(":")
             validated = validate_domain_filter(candidate_domain)
             if not validated:
                 raise ValueError("Inline site:/domain: filter must specify a valid hostname.")
             inline_domain = validated
+            continue
+
+        if lower_part.startswith("intitle:"):
+            _, _, raw_title = part.partition(":")
+            stripped_title = raw_title.strip('"').strip()
+            t_tokens = analyzer.tokenize(stripped_title)
+            if not t_tokens:
+                t_tokens = analyzer.tokenize(stripped_title, preserve_stopwords=True)
+            for tok in t_tokens:
+                if tok not in title_terms:
+                    title_terms.append(tok)
+            continue
+
+        if lower_part.startswith("inurl:"):
+            _, _, raw_url_tok = part.partition(":")
+            cleaned_url_tok = raw_url_tok.strip('"').strip().lower()
+            if cleaned_url_tok and cleaned_url_tok not in url_terms:
+                url_terms.append(cleaned_url_tok)
             continue
 
         if lower_part.startswith("lang:"):
@@ -402,4 +443,7 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
         expr=expr,
         exact_phrase_offsets=tuple(exact_phrase_offsets),
         excluded_phrase_offsets=tuple(excluded_phrase_offsets),
+        excluded_domains=tuple(excluded_domains),
+        title_terms=tuple(title_terms),
+        url_terms=tuple(url_terms),
     )

@@ -194,6 +194,57 @@ def _domain_labels_match_query(domain_host: str, raw_query: str) -> bool:
     return any(w in significant_labels for w in query_words)
 
 
+def matches_domain_exclusion(domain_host: str, excluded_domains: tuple[str, ...]) -> bool:
+    """Return True when domain_host matches or is a subdomain of an excluded domain."""
+    if not excluded_domains or not domain_host:
+        return False
+    low = domain_host.lower()
+    return any(low == ex or low.endswith(f".{ex}") for ex in excluded_domains)
+
+
+def matches_field_operators(
+    doc: Document,
+    domain_host: str,
+    parsed_query: ParsedQuery,
+    analyzer: TextAnalyzer,
+) -> bool:
+    """Enforce -site:, intitle:, and inurl: constraints on a candidate document."""
+    if matches_domain_exclusion(domain_host, parsed_query.excluded_domains):
+        return False
+    if parsed_query.url_terms:
+        low_url = (doc.url or "").lower()
+        if not all(tok in low_url for tok in parsed_query.url_terms):
+            return False
+    if parsed_query.title_terms:
+        title_toks = set(analyzer.tokenize(doc.title or "")) | set(
+            analyzer.tokenize(doc.title or "", preserve_stopwords=True)
+        )
+        if not all(tok in title_toks for tok in parsed_query.title_terms):
+            return False
+    return True
+
+
+def apply_domain_diversity(
+    candidates: list[RetrievedCandidate],
+    *,
+    max_per_domain: int,
+) -> tuple[list[RetrievedCandidate], int]:
+    """Limit results per domain while preserving rank order; returns (kept, collapsed_count)."""
+    if max_per_domain <= 0 or len(candidates) <= 1:
+        return candidates, 0
+    counts: dict[str, int] = defaultdict(int)
+    kept: list[RetrievedCandidate] = []
+    collapsed = 0
+    for cand in candidates:
+        key = (cand.domain_host or "").lower()
+        if counts[key] >= max_per_domain:
+            collapsed += 1
+            continue
+        counts[key] += 1
+        kept.append(cand)
+    return kept, collapsed
+
+
 def load_filtered_documents(
     session: Session,
     *,
@@ -265,6 +316,49 @@ class KeywordRetriever:
         """Retrieve and score matching documents using exact inverted index postings."""
         if parsed_query.is_empty:
             return []
+
+        operator_only = (
+            parsed_query.expr is None
+            and not parsed_query.all_positive_terms
+            and not parsed_query.exact_phrases
+            and not parsed_query.prefix_terms
+            and not parsed_query.or_groups
+            and bool(parsed_query.title_terms or parsed_query.url_terms)
+        )
+        if operator_only:
+            stats = self.inverted_index.get_corpus_stats(session)
+            if stats.total_documents == 0:
+                return []
+            all_docs = load_filtered_documents(
+                session, doc_ids=None, filters=filters, include_main_text=False
+            )
+            now_utc = datetime.now(UTC)
+            op_results: list[RetrievedCandidate] = []
+            for doc, domain_host in all_docs.values():
+                if not matches_field_operators(doc, domain_host, parsed_query, self.analyzer):
+                    continue
+                freshness = compute_freshness_score(doc.published_at, doc.crawled_at, now=now_utc)
+                score, explanation = self.ranking_engine.score_keyword_candidate(
+                    term_details=(),
+                    title_match_ratio=1.0 if parsed_query.title_terms else 0.0,
+                    headings_match_ratio=0.0,
+                    exact_phrase_match=False,
+                    freshness_score=freshness,
+                    domain_matched=False,
+                    query_coverage_ratio=1.0,
+                    pagerank_score=float(doc.pagerank_score or 0.0),
+                    anchor_match_ratio=0.0,
+                )
+                op_results.append(
+                    RetrievedCandidate(
+                        document=doc,
+                        domain_host=domain_host,
+                        score=score,
+                        explanation=explanation,
+                    )
+                )
+            op_results.sort(key=lambda item: (-item.score, item.document.id))
+            return op_results
 
         exact_lookup_terms = (
             set(parsed_query.all_positive_terms)
@@ -348,6 +442,8 @@ class KeywordRetriever:
         results: list[RetrievedCandidate] = []
 
         for doc_id, (doc, domain_host) in docs_by_id.items():
+            if not matches_field_operators(doc, domain_host, parsed_query, self.analyzer):
+                continue
             term_map = doc_postings.get(doc_id, {})
 
             positions_by_term = (

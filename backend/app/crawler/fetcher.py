@@ -13,6 +13,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from app.crawler.feed_parser import is_supported_feed_mime
 from app.crawler.policies import (
     CrawlPolicy,
     is_content_type_supported,
@@ -482,6 +483,29 @@ class SafeHttpFetcher:
                 return None
             decoded = body.decode("utf-8", errors="replace")
             if not mime and not decoded.lstrip().startswith("<"):
+                return None
+            return decoded
+        except (FetchError, httpx.HTTPError):
+            return None
+
+    async def fetch_feed_xml(self, url: str) -> str | None:
+        """Fetch an RSS or Atom XML feed safely within response byte limits."""
+        try:
+            response, body, _, _ = await self._fetch_following_redirects(
+                url,
+                require_html=False,
+                truncate_at=self.policy.max_response_bytes,
+                accept_header=(
+                    "application/rss+xml,application/atom+xml,application/xml;q=0.9,text/xml;q=0.8"
+                ),
+            )
+            if response.status_code < 200 or response.status_code >= 300:
+                return None
+            mime = parse_content_type_mime(response.headers.get("content-type", ""))
+            if not is_supported_feed_mime(mime):
+                return None
+            decoded = body.decode("utf-8", errors="replace")
+            if not decoded.lstrip().startswith("<"):
                 return None
             return decoded
         except (FetchError, httpx.HTTPError):

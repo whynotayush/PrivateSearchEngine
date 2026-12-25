@@ -83,8 +83,59 @@ jobs:
       - name: Validate WebExtension MV3 and PWA Service Worker
         run: node ../scripts/validate_extension.mjs
 
+      - name: Package MV3 extension archives and generate CycloneDX SBOM
+        run: |
+          python3 ../scripts/package_extension.py
+          python3 ../scripts/generate_sbom.py
+
       - name: Dependency audit (pnpm audit)
         run: pnpm audit --audit-level=high
+
+  postgres-redis-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: pse
+          POSTGRES_PASSWORD: pse_ci_password
+          POSTGRES_DB: private_search
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U pse -d private_search"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PSE_TEST_POSTGRES_URL: postgresql+psycopg://pse:pse_ci_password@127.0.0.1:5432/private_search
+      PSE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install backend with distributed extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,distributed]"
+
+      - name: Run live PostgreSQL/pgvector and Redis integration tests
+        run: python -m pytest -v tests/integration/test_postgres_redis_live.py
 
   secret-scan:
     runs-on: ubuntu-latest

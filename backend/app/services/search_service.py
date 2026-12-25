@@ -16,7 +16,11 @@ from app.parser.html_parser import parse_html_document
 from app.ranking.pagerank import rebuild_link_graph_and_pagerank
 from app.retrieval.bangs import parse_local_bangs
 from app.retrieval.instant_answers import compute_instant_answer
-from app.retrieval.keyword_retriever import RetrievedCandidate, SearchFilters
+from app.retrieval.keyword_retriever import (
+    RetrievedCandidate,
+    SearchFilters,
+    apply_domain_diversity,
+)
 from app.retrieval.query_expansion import extract_related_terms
 from app.retrieval.query_parser import parse_search_query
 from app.retrieval.snippets import build_highlighted_segments, build_highlighted_snippet
@@ -66,6 +70,7 @@ class SearchService:
         date_to: date | None = None,
         sort: str = "relevance",
         safe_search: str | None = None,
+        max_per_domain: int = 0,
         explain: bool = True,
     ) -> SearchResponseSchema:
         """Execute a search request and return paginated, ranked results with safe snippets."""
@@ -123,7 +128,6 @@ class SearchService:
                     reverse=True,
                 )
 
-            total_results = len(candidates)
             domain_counts = Counter(c.domain_host for c in candidates if c.domain_host)
             lang_counts = Counter(c.document.language for c in candidates if c.document.language)
             facets = SearchFacetsSchema(
@@ -136,6 +140,10 @@ class SearchService:
                     for lang, cnt in sorted(lang_counts.items(), key=lambda x: (-x[1], x[0]))[:10]
                 ],
             )
+            candidates, collapsed_count = apply_domain_diversity(
+                candidates, max_per_domain=max_per_domain
+            )
+            total_results = len(candidates)
             did_you_mean = (
                 suggest_did_you_mean(session, parsed.raw_query)
                 if total_results == 0 and parsed.raw_query
@@ -290,6 +298,7 @@ class SearchService:
             requested_mode=requested_mode,
             effective_mode=effective_mode,
             total_results=total_results,
+            collapsed_count=collapsed_count,
             page=page,
             page_size=resolved_page_size,
             total_pages=total_pages,
@@ -359,6 +368,7 @@ class CrawlService:
         """Run a crawl job end-to-end: fetch -> parse -> deduplicate -> index -> optional embed."""
         import json
 
+        from app.crawler.js_renderer import IsolatedJsRendererClient
         from app.crawler.policies import CrawlPolicy
         from app.crawler.scheduler import CrawlerEngine
         from app.database.repositories import CrawlJobRepository
@@ -388,12 +398,25 @@ class CrawlService:
             max_retries=self.container.settings.crawler_max_retries,
         )
 
+        js_renderer = (
+            IsolatedJsRendererClient(
+                self.container.settings.js_renderer_url,
+                timeout_seconds=self.container.settings.crawler_timeout_seconds,
+                max_response_bytes=self.container.settings.crawler_max_response_bytes,
+                allow_loopback_in_tests=self.container.settings.crawler_allow_loopback_in_tests,
+                resolver=self.container.crawler_resolver,
+            )
+            if self.container.settings.js_renderer_url.strip()
+            else None
+        )
+
         engine = CrawlerEngine(
             db=self.container.db,
             user_agent=self.container.settings.crawler_user_agent,
             policy=policy,
             resolver=self.container.crawler_resolver,
             transport=self.container.crawler_transport,
+            js_renderer=js_renderer,
         )
 
         def _ingest_sync(fetch_result: object, domain_id: int) -> list[str]:

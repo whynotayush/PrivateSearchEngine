@@ -100,6 +100,7 @@ class SearchResponseSchema(BaseModel):
     requested_mode: str
     effective_mode: str
     total_results: int
+    collapsed_count: int = 0
     page: int
     page_size: int
     total_pages: int

@@ -84,6 +84,7 @@ export interface SearchResponse {
   requested_mode: string;
   effective_mode: string;
   total_results: number;
+  collapsed_count?: number;
   page: number;
   page_size: number;
   total_pages: number;
@@ -281,5 +282,6 @@ export interface SearchQueryParams {
   date_to?: string;
   sort?: SortOrder;
   safe_search?: SafeSearchMode;
+  max_per_domain?: number;
   explain?: boolean;
 }

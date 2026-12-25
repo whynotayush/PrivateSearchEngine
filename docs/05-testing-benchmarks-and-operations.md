@@ -4,12 +4,12 @@
 
 | Layer | Location | Scope |
 |---|---|---|
-| **Backend Unit** | `tests/unit/` | URL normalization, `robots.txt` RFC 9309 specificity, `X-Robots-Tag`/`<meta name="robots">` (`noindex`/`nofollow`/`none`), conditional `304` re-crawl, proactive `/sitemap.xml` probing, XXE-safe XML sitemap parsing, crawl frontier politeness, HTML boilerplate stripping, malformed HTML recovery, SimHash deduplication, Porter stemmer, inverted index DF/TTF/total_tokens invariants, exact analytical BM25 + BM25F math, damped PageRank convergence, Damerau-Levenshtein spellcheck, safe AST Instant Answers, Prometheus metrics auth/privacy, online SQLite backup, boolean AST query parser operators, snippets, `WordPieceTokenizer` & `onnx_local` provider, vector caching, canonical delete duplicate promotion, and hardening regressions (`test_hardening_regressions.py`, `test_final_audit_regressions.py`, `test_v02_features.py`) |
-| **Backend Integration** | `tests/integration/` | Full pipeline (`MockTransport` -> Crawl -> Parse -> DB -> Inverted Index + FTS5 -> Search -> REST API), history retention & deletion, settings updates, index rebuild & verify, job cancellation |
+| **Backend Unit** | `tests/unit/` | URL normalization, `robots.txt` RFC 9309 specificity, `X-Robots-Tag`/`<meta name="robots">` (`noindex`/`nofollow`/`none`), conditional `304` re-crawl, proactive `/sitemap.xml` probing, XXE-safe XML sitemap & RSS/Atom feed parsing, SPA shell JS-render sidecar integration, crawl frontier politeness, atomic `PersistentSQLQueue` (`requeue_stale`) & reliable `RedisListQueue` (`LMOVE`/`LREM`/DLQ), `RedisRateLimitStore`, HTML boilerplate stripping, malformed HTML recovery, SimHash deduplication, multi-language stemmers (`en`/`es`/`fr`/`de`) & CJK bigrams, inverted index invariants, exact BM25/BM25F math, damped PageRank convergence, anchor-text scoring, `ProximityReranker`, NumPy `IVFFlatIndex`, Damerau-Levenshtein spellcheck, safe AST Instant Answers, local `!bangs`, field operators (`intitle:`, `inurl:`, `-site:`), domain diversity (`max_per_domain`), scoped RBAC API keys, audit logs, Prometheus metrics, online SQLite backup, `WordPieceTokenizer` & `onnx_local`, and regression suites (`test_hardening_regressions.py`, `test_final_audit_regressions.py`, `test_v02_features.py`–`test_v05_features.py`) |
+| **Backend Integration** | `tests/integration/` | Full pipeline (`MockTransport` -> Crawl -> Parse -> DB -> Inverted Index + FTS5 -> Search -> REST API), history retention & deletion, settings updates, index rebuild & verify, job cancellation, plus live `pgvector/pgvector:pg16` + `redis:7-alpine` CI job (`test_postgres_redis_live.py`) |
 | **Security** | `tests/security/` | Private/loopback/link-local/CGNAT/IPv4-mapped SSRF blocking, DNS rebinding detection, redirect-to-private-IP blocking, oversized response cutoff, unsupported MIME rejection, fail-closed admin auth (`503`/`401`/`403`), SQL/FTS5 injection, XSS payload sanitization, `413` body size limit, `429` sliding-window rate limiting |
 | **Performance** | `tests/performance/` | Automated synthetic corpus regression test verifying latency percentiles and index footprint |
 | **End-to-End** | `tests/e2e/` | Real local `ThreadingHTTPServer` crawled over TCP by `SafeHttpFetcher`, indexed into SQLite WAL + FTS5, and queried end-to-end via FastAPI `TestClient` |
-| **Frontend Unit** | `frontend/src/App.test.tsx` | Safe React segment highlighting (XSS resilience), search workflow, `InstantAnswerCard`, toggleable facet chips (`aria-pressed`), ranking explanation expansion, filter bar, settings modal privacy controls, `CorpusModal` Insights, `AdminDrawer` (`forceReindex`, `Compute PageRank`, `Backup Database`), `DocumentModal` inspector, pagination URL sync, StrictMode deep-links, `combobox` role, and offline health banner |
+| **Frontend Unit** | `frontend/src/App.test.tsx` | Safe React segment highlighting (XSS resilience), search workflow, `InstantAnswerCard`, toggleable facet chips (`aria-pressed`), ranking explanation expansion with normalized signal bars, clickable operator chips, `Max per domain` cap + collapsed count notice, filter bar, settings modal privacy & `Clear Offline Cache` controls, `CorpusModal` Insights, `AdminDrawer` (`forceReindex`, `Compute PageRank`, `Backup Database`, `Admin Audit Log`, `API Keys`), `DocumentModal` inspector, pagination URL sync, StrictMode deep-links, `j`/`k`/`Enter` navigation, `combobox` role, and offline health banner |
 
 ---
 
@@ -41,17 +41,17 @@
 
 ## 4. Known Limitations
 
-1. **Single-Node SQLite Scale**: SQLite + FTS5 + NumPy `VectorStore` is designed for tens of thousands of local documents on a single node, not internet-wide billions-of-pages scale.
-2. **Static HTML Crawling**: `SafeHttpFetcher` fetches server-rendered HTML/XHTML without executing client-side JavaScript SPAs.
+1. **Default Single-Node SQLite Scale**: SQLite + FTS5 + NumPy `VectorStore` targets tens of thousands of local documents on a single node; multi-node scale uses the optional PostgreSQL/`pgvector` + Redis adapters (`docker-compose.postgres.yml`, `PgVectorStore`, `PostgresFtsRetriever`, `RedisListQueue`, `RedisRateLimitStore`).
+2. **Optional JS Rendering**: Static HTML is fetched by default; client-side SPAs only render when an external sandboxed sidecar is configured via `PSE_JS_RENDERER_URL`.
 3. **Optional Neural Embeddings on ARM/Android**: Installing `sentence-transformers` requires PyTorch; `fastembed` or `onnx_local` (`onnxruntime` + pure-Python `WordPieceTokenizer`) is lighter, and the default core system stays completely operational with embeddings disabled.
-4. **In-Memory Rate Limiter**: `SlidingWindowRateLimiter` stores per-IP sliding buckets in process memory and resets on worker restart; multi-worker deployments should place rate limiting in an external shared store/proxy.
-5. **Single-Language Default Stemmer**: The built-in Porter stemmer targets English morphology (`PSE_ENABLE_STEMMING=false` disables stemming for non-English corpora).
+4. **Unsigned Extension Packages**: `scripts/package_extension.py` outputs sideloadable `.zip`/`.xpi` archives; store distribution requires developer signing credentials (Mozilla AMO / Chrome Web Store).
+5. **Hash-Pinned Lockfiles**: Current `requirements.lock` pins exact versions without `--generate-hashes` because ARM Android/Termux lacks prebuilt manylinux hashes.
 
 ---
 
 ## 5. Future Roadmap
 
-- Optional live PostgreSQL + Redis CI integration job exercising `docker-compose.postgres.yml` and `pgvector` HNSW indexes end-to-end.
 - Full transitive hash-pinned Python lockfiles generated on a manylinux build host (`pip-compile --generate-hashes`).
-- Native desktop wrapper builds (e.g., Tauri via GitHub Actions matrix for Windows/macOS/Linux) if native OS installers are ever requested beyond the installable PWA and Firefox/Chromium MV3 WebExtension.
-- Optional native Chromium Web Store / Mozilla AMO signed extension publishing pipeline.
+- Automated Playwright browser E2E CI job running against built Docker containers.
+- Native desktop wrapper builds (e.g., Tauri via GitHub Actions matrix for Windows/macOS/Linux) if native OS installers are requested beyond the installable PWA and Firefox/Chromium MV3 WebExtension.
+- Optional signed Chrome Web Store / Mozilla AMO release automation.

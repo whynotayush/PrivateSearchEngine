@@ -1,4 +1,4 @@
-"""Reproducible IR quality evaluation harness (MRR, Precision@3, Recall@3, NDCG@5)."""
+"""Reproducible IR evaluation harness (MRR, MAP, P@3, R@5, NDCG@5, NDCG@10)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,11 @@ from app.ranking.pagerank import rebuild_link_graph_and_pagerank  # noqa: E402
 from app.ranking.ranking_engine import RankingEngine, RankingWeights  # noqa: E402
 from app.ranking.reranker import ProximityReranker  # noqa: E402
 from app.retrieval.hybrid_retriever import HybridRetriever  # noqa: E402
-from app.retrieval.keyword_retriever import KeywordRetriever, SearchFilters  # noqa: E402
+from app.retrieval.keyword_retriever import (  # noqa: E402
+    KeywordRetriever,
+    SearchFilters,
+    apply_domain_diversity,
+)
 from app.retrieval.query_parser import parse_search_query  # noqa: E402
 from app.retrieval.semantic_retriever import SemanticRetriever  # noqa: E402
 
@@ -47,40 +51,136 @@ CORPUS: list[tuple[str, str, str, list[str]]] = [
         ["https://ir.example.org/bm25-guide"],
     ),
     (
+        "https://ir.example.org/bm25-tuning",
+        "BM25 Hyperparameter Tuning Notes",
+        "Empirical bm25 ranking calibration compares k1 from 0.8 to 2.0 across short queries.",
+        ["https://ir.example.org/bm25-guide"],
+    ),
+    (
         "https://ir.example.org/notes-misc",
         "Weekly Meeting Notes",
         "We briefly mentioned bm25 once while discussing office snacks and sprint scheduling.",
         [],
     ),
     (
-        "https://ir.example.org/pagerank",
+        "https://graph.example.net/pagerank",
         "PageRank Authority Algorithm",
         "Iterative power method over hyperlink graphs with damping factor and dangling nodes.",
         ["https://ir.example.org/bm25-guide", "https://ir.example.org/hybrid-rrf"],
     ),
     (
-        "https://ir.example.org/crawler",
+        "https://graph.example.net/anchors",
+        "Incoming Anchor Text Signals",
+        "Hyperlink anchor descriptions capture external vocabulary for authority ranking.",
+        ["https://graph.example.net/pagerank", "https://ir.example.org/bm25f"],
+    ),
+    (
+        "https://crawl.example.io/crawler",
         "Responsible Web Crawler Design",
         "Respects robots directives, crawl delay, conditional ETag requests, and SSRF pinning.",
         ["https://ir.example.org/bm25-guide"],
     ),
     (
+        "https://crawl.example.io/sitemaps",
+        "XML Sitemaps and RSS Feeds",
+        "Discover fresh articles via XXE-safe sitemap XML and RSS Atom syndication feeds.",
+        ["https://crawl.example.io/crawler"],
+    ),
+    (
+        "https://crawl.example.io/frontier",
+        "Distributed Crawl Frontier Queues",
+        "Durable SQL skip-locked and Redis LMOVE processing queues prevent lost tasks.",
+        ["https://crawl.example.io/crawler"],
+    ),
+    (
         "https://ir.example.org/hybrid-rrf",
         "Reciprocal Rank Fusion Guide",
         "RRF fuses lexical BM25F rankings with cosine similarity semantic vector retrieval.",
-        ["https://ir.example.org/bm25f", "https://ir.example.org/pagerank"],
+        ["https://ir.example.org/bm25f", "https://graph.example.net/pagerank"],
     ),
     (
-        "https://ir.example.org/fts5",
+        "https://db.example.org/fts5",
         "SQLite FTS5 Virtual Tables",
         "FTS5 provides inverted full-text search and fts5vocab unstemmed prefix suggestions.",
         ["https://ir.example.org/bm25-guide"],
     ),
     (
-        "https://ir.example.org/ssrf",
+        "https://db.example.org/postgres-pgvector",
+        "PostgreSQL tsvector and pgvector HNSW",
+        "Stored tsvector GIN columns pair with pgvector HNSW cosine indexes for scale.",
+        ["https://db.example.org/fts5", "https://ir.example.org/hybrid-rrf"],
+    ),
+    (
+        "https://db.example.org/wal-backup",
+        "SQLite WAL Hot Backups",
+        "Online SQLite backup snapshots maintain read consistency without locking readers.",
+        ["https://db.example.org/fts5"],
+    ),
+    (
+        "https://sec.example.org/ssrf",
         "SSRF and DNS Rebinding Defense",
         "Validate resolved IPs and pin TCP connections across manual HTTP redirect hops.",
-        ["https://ir.example.org/crawler"],
+        ["https://crawl.example.io/crawler"],
+    ),
+    (
+        "https://sec.example.org/rbac",
+        "Scoped RBAC API Keys",
+        "SHA-256 hashed bearer tokens enforce read, crawl, index, and admin privileges.",
+        ["https://sec.example.org/ssrf"],
+    ),
+    (
+        "https://sec.example.org/csp-xss",
+        "Content Security Policy and XSS Prevention",
+        "Strict CSP headers and textContent DOM APIs eliminate script injection vulnerabilities.",
+        ["https://sec.example.org/ssrf"],
+    ),
+    (
+        "https://ml.example.dev/ivf-flat",
+        "Spherical K-Means IVF-Flat Index",
+        "Approximate nearest neighbor search partitions unit vectors into Voronoi centroids.",
+        ["https://ir.example.org/hybrid-rrf"],
+    ),
+    (
+        "https://ml.example.dev/cross-encoder",
+        "Two-Stage Cross-Encoder Reranking",
+        "Top lexical and semantic candidates are rescored with pairwise query-document models.",
+        ["https://ir.example.org/hybrid-rrf", "https://ml.example.dev/ivf-flat"],
+    ),
+    (
+        "https://ml.example.dev/wordpiece",
+        "Local WordPiece ONNX Embeddings",
+        "Offline WordPiece tokenization feeds ONNX Runtime MiniLM vector encoders locally.",
+        ["https://ml.example.dev/ivf-flat"],
+    ),
+    (
+        "https://ui.example.app/pwa-offline",
+        "Offline-Capable PWA Service Workers",
+        "Versioned precache shells and network-first search caches keep apps usable offline.",
+        [],
+    ),
+    (
+        "https://ui.example.app/webextension",
+        "Cross-Browser MV3 WebExtension",
+        "Unified background scripts and service workers power Firefox and Chromium omnibox search.",
+        ["https://ui.example.app/pwa-offline"],
+    ),
+    (
+        "https://ir.example.org/proximity",
+        "Minimum-Span Term Proximity",
+        "Sliding min-heap windows reward compact ordered query terms in document bodies.",
+        ["https://ir.example.org/bm25-guide"],
+    ),
+    (
+        "https://ir.example.org/spellcheck",
+        "Damerau-Levenshtein Spellcheck",
+        "Optimal string alignment distance recovers zero-hit typos from indexed vocabulary.",
+        ["https://db.example.org/fts5"],
+    ),
+    (
+        "https://ir.example.org/stemming",
+        "Multilingual Stemming and CJK Bigrams",
+        "Porter and European light stemmers pair with overlapping bigrams for East Asian text.",
+        ["https://db.example.org/fts5"],
     ),
 ]
 
@@ -88,34 +188,59 @@ QRELS: list[tuple[str, dict[str, int]]] = [
     (
         "bm25 ranking",
         {
-            "https://ir.example.org/bm25-guide": 2,
+            "https://ir.example.org/bm25-guide": 3,
+            "https://ir.example.org/bm25-tuning": 2,
             "https://ir.example.org/bm25f": 2,
             "https://ir.example.org/hybrid-rrf": 1,
         },
     ),
     (
         "field weighted scoring",
-        {"https://ir.example.org/bm25f": 2, "https://ir.example.org/bm25-guide": 1},
+        {"https://ir.example.org/bm25f": 3, "https://ir.example.org/bm25-guide": 1},
     ),
     (
         "hyperlink graph authority",
-        {"https://ir.example.org/pagerank": 2, "https://ir.example.org/hybrid-rrf": 1},
+        {
+            "https://graph.example.net/pagerank": 3,
+            "https://graph.example.net/anchors": 2,
+            "https://ir.example.org/hybrid-rrf": 1,
+        },
     ),
     (
         "conditional etag crawler",
-        {"https://ir.example.org/crawler": 2, "https://ir.example.org/ssrf": 1},
+        {"https://crawl.example.io/crawler": 3, "https://crawl.example.io/sitemaps": 1},
     ),
     (
         "ssrf dns rebinding",
-        {"https://ir.example.org/ssrf": 2, "https://ir.example.org/crawler": 1},
+        {"https://sec.example.org/ssrf": 3, "https://crawl.example.io/crawler": 1},
     ),
     (
         "sqlite unstemmed vocab",
-        {"https://ir.example.org/fts5": 2},
+        {"https://db.example.org/fts5": 3},
     ),
     (
         "reciprocal rank fusion",
-        {"https://ir.example.org/hybrid-rrf": 2, "https://ir.example.org/bm25f": 1},
+        {"https://ir.example.org/hybrid-rrf": 3, "https://ir.example.org/bm25f": 1},
+    ),
+    (
+        "postgresql pgvector hnsw",
+        {"https://db.example.org/postgres-pgvector": 3, "https://ml.example.dev/ivf-flat": 1},
+    ),
+    (
+        "rss atom feeds sitemap",
+        {"https://crawl.example.io/sitemaps": 3, "https://crawl.example.io/crawler": 1},
+    ),
+    (
+        "redis lmove durable queue",
+        {"https://crawl.example.io/frontier": 3},
+    ),
+    (
+        "rbac bearer api keys",
+        {"https://sec.example.org/rbac": 3},
+    ),
+    (
+        "offline pwa service worker",
+        {"https://ui.example.app/pwa-offline": 3, "https://ui.example.app/webextension": 1},
     ),
 ]
 
@@ -128,34 +253,46 @@ def _evaluate_rankings(
     results_per_query: list[tuple[list[str], dict[str, int]]],
 ) -> dict[str, float]:
     mrr_sum = 0.0
+    map_sum = 0.0
     p3_sum = 0.0
-    r3_sum = 0.0
+    r5_sum = 0.0
     ndcg5_sum = 0.0
+    ndcg10_sum = 0.0
     total = len(results_per_query)
 
     for urls, grades in results_per_query:
         rr = 0.0
+        hits = 0
+        ap_accum = 0.0
+        total_rel = sum(1 for g in grades.values() if g > 0)
         for rank, url in enumerate(urls, start=1):
             if grades.get(url, 0) > 0:
-                rr = 1.0 / rank
-                break
+                if rr == 0.0:
+                    rr = 1.0 / rank
+                hits += 1
+                ap_accum += hits / rank
         mrr_sum += rr
+        map_sum += (ap_accum / max(1, total_rel)) if total_rel else 0.0
 
         top3_rel = sum(1 for url in urls[:3] if grades.get(url, 0) > 0)
-        total_rel = sum(1 for g in grades.values() if g > 0)
+        top5_rel = sum(1 for url in urls[:5] if grades.get(url, 0) > 0)
         p3_sum += top3_rel / 3.0
-        r3_sum += top3_rel / max(1, total_rel)
+        r5_sum += top5_rel / max(1, total_rel)
 
         actual_rels = [grades.get(url, 0) for url in urls]
         ideal_rels = sorted(grades.values(), reverse=True)
-        idcg = _dcg(ideal_rels, 5)
-        ndcg5_sum += (_dcg(actual_rels, 5) / idcg) if idcg > 0 else 0.0
+        idcg5 = _dcg(ideal_rels, 5)
+        idcg10 = _dcg(ideal_rels, 10)
+        ndcg5_sum += (_dcg(actual_rels, 5) / idcg5) if idcg5 > 0 else 0.0
+        ndcg10_sum += (_dcg(actual_rels, 10) / idcg10) if idcg10 > 0 else 0.0
 
     return {
         "mrr": round(mrr_sum / total, 4),
+        "map": round(map_sum / total, 4),
         "p@3": round(p3_sum / total, 4),
-        "r@3": round(r3_sum / total, 4),
+        "r@5": round(r5_sum / total, 4),
         "ndcg@5": round(ndcg5_sum / total, 4),
+        "ndcg@10": round(ndcg10_sum / total, 4),
     }
 
 
@@ -229,6 +366,7 @@ def run_ir_eval() -> dict[str, dict[str, float]]:
             eval_bm25f_anchor: list[tuple[list[str], dict[str, int]]] = []
             eval_prox: list[tuple[list[str], dict[str, int]]] = []
             eval_hybrid: list[tuple[list[str], dict[str, int]]] = []
+            eval_hybrid_diverse: list[tuple[list[str], dict[str, int]]] = []
 
             for query_text, grades in QRELS:
                 parsed = parse_search_query(query_text, analyzer)
@@ -252,11 +390,13 @@ def run_ir_eval() -> dict[str, dict[str, float]]:
                     candidates=h5,
                     top_k=10,
                 )
+                h6, _ = apply_domain_diversity(h5, max_per_domain=2)
                 eval_bm25f.append(([c.document.url for c in h1], grades))
                 eval_bm25f_pr.append(([c.document.url for c in h2], grades))
                 eval_bm25f_anchor.append(([c.document.url for c in h3], grades))
                 eval_prox.append(([c.document.url for c in h4], grades))
                 eval_hybrid.append(([c.document.url for c in h5], grades))
+                eval_hybrid_diverse.append(([c.document.url for c in h6], grades))
 
         db.dispose()
         return {
@@ -265,6 +405,7 @@ def run_ir_eval() -> dict[str, dict[str, float]]:
             "bm25f_pagerank_anchor": _evaluate_rankings(eval_bm25f_anchor),
             "proximity_reranked": _evaluate_rankings(eval_prox),
             "hybrid_rrf_reranked": _evaluate_rankings(eval_hybrid),
+            "hybrid_rrf_reranked_diverse": _evaluate_rankings(eval_hybrid_diverse),
         }
 
 

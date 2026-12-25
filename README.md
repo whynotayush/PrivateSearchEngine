@@ -28,6 +28,7 @@ It does **not** depend on Google, Bing, SerpAPI, Tavily, or any external search 
 - [Indexing Architecture, BM25 Math, Semantic & Hybrid Ranking](docs/03-indexing-and-ranking-math.md)
 - [Security Model, Configuration & REST API Reference](docs/04-security-and-api.md)
 - [Testing Guide, Benchmark Methodology, Troubleshooting & Roadmap](docs/05-testing-benchmarks-and-operations.md)
+- [Cross-Device PWA & Browser Extension Guide](docs/06-cross-device-pwa-and-extension.md)
 - [Contributing Guidelines](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ---
@@ -73,26 +74,31 @@ Run all automated backend & frontend checks:
 ./scripts/run_checks.sh
 ```
 
-Run the reproducible synthetic throughput benchmark (`200` documents, `22,203` tokens, `1,061` vocabulary terms, `60` queries) and IR quality evaluation harness (`8` documents, `7` graded `qrels`):
+Run the reproducible synthetic throughput benchmark (`200` documents, `22,203` tokens, `1,061` vocabulary terms, `60` queries) and expanded IR quality evaluation harness (`24` multi-domain documents, `12` graded `qrels`):
 ```bash
 cd backend && .venv/bin/python ../benchmarks/run_benchmarks.py
 cd backend && .venv/bin/python ../benchmarks/ir_eval.py
 ```
 
 Latest measured throughput results (`Python 3.14.10`, SQLite WAL + `deterministic-ngram-128` embeddings):
-- **Parse throughput**: `71.86 docs/sec` (`2.7831 s` total)
-- **Indexing throughput**: `24.66 docs/sec` (`8.1097 s` total)
-- **Embedding throughput**: `44.63 docs/sec` (`4.4811 s` total)
-- **Keyword search latency**: `p50 = 56.606 ms`, `p95 = 79.650 ms`, `p99 = 81.339 ms`
-- **Hybrid RRF search latency**: `p50 = 100.501 ms`, `p95 = 121.412 ms`, `p99 = 122.166 ms`
-- **Index footprint**: `1,576,960 bytes` (`1.504 MB`), peak Python heap `4.42 MB`
+- **Parse throughput**: `63.73 docs/sec` (`3.1381 s` total)
+- **Indexing throughput**: `20.72 docs/sec` (`9.6535 s` total)
+- **Embedding throughput**: `44.61 docs/sec` (`4.4833 s` total)
+- **Keyword search latency**: `p50 = 62.168 ms`, `p95 = 86.427 ms`, `p99 = 88.273 ms`
+- **Hybrid RRF search latency**: `p50 = 108.325 ms`, `p95 = 128.286 ms`, `p99 = 132.133 ms`
+- **Index footprint**: `1,576,960 bytes` (`1.504 MB`), peak Python heap `4.422 MB`
 
-Latest IR quality evaluation (`benchmarks/ir_eval.py`):
-- **BM25F**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8540`
-- **BM25F + PageRank**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8540`
-- **BM25F + PageRank + Anchor Text**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8540`
-- **Proximity Reranked**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8540`
-- **Hybrid RRF + Reranked**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.9221`
+Latest IR quality evaluation (`benchmarks/ir_eval.py`, 24 docs / 12 graded qrels):
+- **BM25F / +PageRank / +Anchor / Proximity Reranked**: `MRR = 1.0000`, `MAP = 0.7431`, `P@3 = 0.4722`, `R@5 = 0.7431`, `NDCG@5 = 0.9501`, `NDCG@10 = 0.9501`
+- **Hybrid RRF + Reranked**: `MRR = 1.0000`, `MAP = 0.7674`, `P@3 = 0.4722`, `R@5 = 0.7431`, `NDCG@5 = 0.9128`, `NDCG@10 = 0.9238`
+- **Hybrid RRF + Reranked + Domain Cap (`max_per_domain=2`)**: `MRR = 1.0000`, `MAP = 0.7326`, `P@3 = 0.4444`, `R@5 = 0.7222`, `NDCG@5 = 0.9090`, `NDCG@10 = 0.9118`
+
+Generate reproducible extension archives (`.zip` / `.xpi`) and CycloneDX 1.5 SBOM:
+```bash
+node scripts/validate_extension.mjs
+python3 scripts/package_extension.py
+python3 scripts/generate_sbom.py
+```
 
 ---
 

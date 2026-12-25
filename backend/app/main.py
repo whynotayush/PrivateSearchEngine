@@ -18,7 +18,12 @@ from app.database.session import DatabaseManager
 from app.embeddings.model_manager import EmbeddingProvider
 from app.logging_config import configure_logging
 from app.security.network_safety import DNSResolver
-from app.security.rate_limiting import SecurityMiddleware, SlidingWindowRateLimiter
+from app.security.rate_limiting import (
+    RateLimitBackend,
+    RedisRateLimitStore,
+    SecurityMiddleware,
+    SlidingWindowRateLimiter,
+)
 from app.services.container import AppContainer
 
 logger = logging.getLogger(__name__)
@@ -43,7 +48,11 @@ def create_app(
         crawler_transport=crawler_transport,
         crawler_resolver=crawler_resolver,
     )
-    rate_limiter = SlidingWindowRateLimiter(window_seconds=60)
+    rate_limiter: RateLimitBackend
+    if resolved_settings.queue_backend == "redis" and resolved_settings.redis_url.strip():
+        rate_limiter = RedisRateLimitStore(redis_url=resolved_settings.redis_url, window_seconds=60)
+    else:
+        rate_limiter = SlidingWindowRateLimiter(window_seconds=60)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:

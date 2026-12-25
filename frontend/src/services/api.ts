@@ -100,6 +100,9 @@ export async function searchDocuments(
   if (params.date_to) qs.set('date_to', params.date_to);
   if (params.sort) qs.set('sort', params.sort);
   if (params.safe_search) qs.set('safe_search', params.safe_search);
+  if (params.max_per_domain && params.max_per_domain > 0) {
+    qs.set('max_per_domain', String(params.max_per_domain));
+  }
   if (params.explain !== undefined) qs.set('explain', String(params.explain));
   return requestJson<SearchResponse>(`/search?${qs.toString()}`, { signal });
 }
@@ -257,6 +260,7 @@ export function buildExportUrl(params: {
   date_to?: string;
   sort?: string;
   safe_search?: string;
+  max_per_domain?: number;
 }): string {
   const qs = new URLSearchParams();
   qs.set('q', params.q);
@@ -268,5 +272,8 @@ export function buildExportUrl(params: {
   if (params.date_to) qs.set('date_to', params.date_to);
   if (params.sort) qs.set('sort', params.sort);
   if (params.safe_search) qs.set('safe_search', params.safe_search);
+  if (params.max_per_domain && params.max_per_domain > 0) {
+    qs.set('max_per_domain', String(params.max_per_domain));
+  }
   return `${API_BASE}/export?${qs.toString()}`;
 }

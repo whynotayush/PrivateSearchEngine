@@ -1,6 +1,6 @@
-/* Private Search Engine Offline-Capable PWA Service Worker (v4) */
-const STATIC_CACHE = 'pse-static-v4';
-const SEARCH_CACHE = 'pse-search-v4';
+/* Private Search Engine Offline-Capable PWA Service Worker (v5) */
+const STATIC_CACHE = 'pse-static-v5';
+const SEARCH_CACHE = 'pse-search-v5';
 const APP_SHELL = ['/', '/index.html', '/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

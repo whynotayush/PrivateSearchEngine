@@ -20,7 +20,17 @@
             style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg)"
           />
         </label>
-        <button type="submit" class="primary-btn">Save URL</button>
+        <label style="font-size: 12px; display: flex; flex-direction: column; gap: 4px">
+          <span>Optional scoped crawl API key (for right-click queue)</span>
+          <input
+            id="crawl-key"
+            type="password"
+            autocomplete="off"
+            placeholder="pse_... (crawl scope only — never use admin key)"
+            style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg)"
+          />
+        </label>
+        <button type="submit" class="primary-btn">Save Settings</button>
       </form>
       <div id="options-status" class="status" role="status" aria-live="polite"></div>
     </main>

@@ -29,6 +29,7 @@ def search_documents(
     date_to: Annotated[date | None, Query()] = None,
     sort: Literal["relevance", "date"] = Query(default="relevance"),
     safe_search: Literal["off", "moderate", "strict"] | None = Query(default=None),
+    max_per_domain: int = Query(default=0, ge=0, le=10),
     explain: bool = Query(default=True),
 ) -> SearchResponseSchema:
     """Execute keyword, semantic, or hybrid search with transparent explanations."""
@@ -44,6 +45,7 @@ def search_documents(
             date_to=date_to,
             sort=sort,
             safe_search=safe_search,
+            max_per_domain=max_per_domain,
             explain=explain,
         )
     except ValueError as exc:
@@ -84,6 +86,7 @@ def export_search_results(
     date_to: Annotated[date | None, Query()] = None,
     sort: Literal["relevance", "date"] = Query(default="relevance"),
     safe_search: Literal["off", "moderate", "strict"] | None = Query(default=None),
+    max_per_domain: int = Query(default=0, ge=0, le=10),
 ) -> Response:
     """Export matching search results as JSON or CSV (with spreadsheet formula neutralization)."""
     try:
@@ -98,6 +101,7 @@ def export_search_results(
             date_to=date_to,
             sort=sort,
             safe_search=safe_search,
+            max_per_domain=max_per_domain,
             explain=False,
         )
     except ValueError as exc:

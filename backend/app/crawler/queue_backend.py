@@ -1,14 +1,14 @@
-"""Pluggable durable crawl queue backends (SQLAlchemy SQLite/PostgreSQL and optional Redis)."""
+"""Pluggable durable crawl queue backends (atomic SQLite/PostgreSQL and reliable Redis)."""
 
 from __future__ import annotations
 
 import importlib
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any, Protocol
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol, cast
 
-from sqlalchemy import select
+from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.orm import Session
 
 from app.database.models import CrawlQueueItem
@@ -49,7 +49,12 @@ class CrawlQueueBackend(Protocol):
 
 
 class PersistentSQLQueue:
-    """Zero-dependency durable queue persisted in crawl_queue_items (SQLite & PostgreSQL)."""
+    """Zero-dependency durable queue persisted in crawl_queue_items (SQLite & PostgreSQL).
+
+    Uses ``SELECT ... FOR UPDATE SKIP LOCKED`` on PostgreSQL and an atomic conditional
+    ``UPDATE ... WHERE id = :id AND status = 'queued'`` retry loop on SQLite so concurrent
+    workers never claim the same row twice.
+    """
 
     backend_name = "sql"
 
@@ -78,27 +83,67 @@ class PersistentSQLQueue:
         self.session.flush()
         return str(item.id)
 
+    def _dialect_name(self) -> str:
+        bind = self.session.get_bind()
+        return str(bind.dialect.name).lower() if bind is not None else "sqlite"
+
     def claim_next(self, *, worker_id: str) -> QueuedCrawlTask | None:
-        stmt = (
-            select(CrawlQueueItem)
-            .where(CrawlQueueItem.status == "queued")
-            .order_by(CrawlQueueItem.id.asc())
-            .limit(1)
-        )
-        row = self.session.scalar(stmt)
-        if row is None:
-            return None
-        row.status = "claimed"
-        row.worker_id = worker_id[:64]
-        row.updated_at = datetime.now(UTC)
-        self.session.flush()
-        return QueuedCrawlTask(
-            task_id=str(row.id),
-            url=row.url,
-            normalized_url=row.normalized_url,
-            depth=row.depth,
-            crawl_job_id=row.crawl_job_id,
-        )
+        now = datetime.now(UTC)
+        if self._dialect_name() == "postgresql":
+            stmt = (
+                select(CrawlQueueItem)
+                .where(CrawlQueueItem.status == "queued")
+                .order_by(CrawlQueueItem.id.asc())
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+            row = self.session.scalar(stmt)
+            if row is None:
+                return None
+            row.status = "claimed"
+            row.worker_id = worker_id[:64]
+            row.updated_at = now
+            self.session.flush()
+            return QueuedCrawlTask(
+                task_id=str(row.id),
+                url=row.url,
+                normalized_url=row.normalized_url,
+                depth=row.depth,
+                crawl_job_id=row.crawl_job_id,
+            )
+
+        for _ in range(8):
+            candidate_id = self.session.scalar(
+                select(CrawlQueueItem.id)
+                .where(CrawlQueueItem.status == "queued")
+                .order_by(CrawlQueueItem.id.asc())
+                .limit(1)
+            )
+            if candidate_id is None:
+                return None
+            res = cast(
+                CursorResult[Any],
+                self.session.execute(
+                    update(CrawlQueueItem)
+                    .where(
+                        CrawlQueueItem.id == candidate_id,
+                        CrawlQueueItem.status == "queued",
+                    )
+                    .values(status="claimed", worker_id=worker_id[:64], updated_at=now)
+                ),
+            )
+            if res.rowcount == 1:
+                row = self.session.get(CrawlQueueItem, candidate_id)
+                if row is not None:
+                    self.session.refresh(row)
+                    return QueuedCrawlTask(
+                        task_id=str(row.id),
+                        url=row.url,
+                        normalized_url=row.normalized_url,
+                        depth=row.depth,
+                        crawl_job_id=row.crawl_job_id,
+                    )
+        return None
 
     def mark_done(self, task_id: str) -> None:
         row = self.session.get(CrawlQueueItem, int(task_id))
@@ -115,15 +160,38 @@ class PersistentSQLQueue:
             row.updated_at = datetime.now(UTC)
             self.session.flush()
 
-    def pending_count(self) -> int:
-        rows = self.session.scalars(
-            select(CrawlQueueItem.id).where(CrawlQueueItem.status == "queued")
+    def requeue_stale(self, *, max_age_seconds: int = 300) -> int:
+        """Return expired claimed rows back to queued status for crash recovery."""
+        cutoff = datetime.now(UTC) - timedelta(seconds=max(1, max_age_seconds))
+        res = cast(
+            CursorResult[Any],
+            self.session.execute(
+                update(CrawlQueueItem)
+                .where(
+                    CrawlQueueItem.status == "claimed",
+                    CrawlQueueItem.updated_at < cutoff,
+                )
+                .values(status="queued", worker_id=None, updated_at=datetime.now(UTC))
+            ),
         )
-        return len(list(rows))
+        self.session.flush()
+        return int(res.rowcount or 0)
+
+    def pending_count(self) -> int:
+        count = self.session.scalar(
+            select(func.count(CrawlQueueItem.id)).where(CrawlQueueItem.status == "queued")
+        )
+        return int(count or 0)
+
+    def claimed_count(self) -> int:
+        count = self.session.scalar(
+            select(func.count(CrawlQueueItem.id)).where(CrawlQueueItem.status == "claimed")
+        )
+        return int(count or 0)
 
 
 class RedisListQueue:
-    """Optional Redis FIFO queue backend (lazy-imports redis; accepts client injection)."""
+    """Reliable at-least-once Redis FIFO queue using LMOVE + processing list + DLQ."""
 
     backend_name = "redis"
 
@@ -135,6 +203,8 @@ class RedisListQueue:
         client: Any | None = None,
     ) -> None:
         self.queue_key = queue_key
+        self.processing_key = f"{queue_key}:processing"
+        self.dlq_key = f"{queue_key}:dlq"
         if client is not None:
             self._client: Any = client
         else:
@@ -148,6 +218,7 @@ class RedisListQueue:
                     "Optional dependency 'redis' is not installed; use SQL queue instead."
                 ) from exc
         self._seq = 0
+        self._inflight_payloads: dict[str, str] = {}
 
     def enqueue(
         self,
@@ -172,26 +243,66 @@ class RedisListQueue:
         return task_id
 
     def claim_next(self, *, worker_id: str) -> QueuedCrawlTask | None:  # noqa: ARG002
-        raw = self._client.lpop(self.queue_key)
+        if hasattr(self._client, "lmove"):
+            raw = self._client.lmove(self.queue_key, self.processing_key, "LEFT", "RIGHT")
+        else:
+            raw = self._client.lpop(self.queue_key)
         if raw is None:
             return None
-        data = json.loads(raw if isinstance(raw, str) else raw.decode("utf-8"))
+        decoded = raw if isinstance(raw, str) else raw.decode("utf-8")
+        data = json.loads(decoded)
+        task_id = str(data["task_id"])
+        self._inflight_payloads[task_id] = decoded
         return QueuedCrawlTask(
-            task_id=str(data["task_id"]),
+            task_id=task_id,
             url=str(data["url"]),
             normalized_url=str(data["normalized_url"]),
             depth=int(data.get("depth", 0)),
             crawl_job_id=data.get("crawl_job_id"),
         )
 
-    def mark_done(self, task_id: str) -> None:  # noqa: ARG002
-        return None
+    def _ack_from_processing(self, task_id: str) -> None:
+        payload = self._inflight_payloads.pop(task_id, None)
+        if not hasattr(self._client, "lrem"):
+            return
+        if payload is not None:
+            self._client.lrem(self.processing_key, 1, payload)
+            return
+        if hasattr(self._client, "lrange"):
+            for raw in self._client.lrange(self.processing_key, 0, -1):
+                decoded = raw if isinstance(raw, str) else raw.decode("utf-8")
+                try:
+                    if str(json.loads(decoded).get("task_id")) == task_id:
+                        self._client.lrem(self.processing_key, 1, decoded)
+                        return
+                except (TypeError, ValueError):
+                    continue
+
+    def mark_done(self, task_id: str) -> None:
+        self._ack_from_processing(task_id)
 
     def mark_failed(self, task_id: str, error_message: str) -> None:
+        self._ack_from_processing(task_id)
         self._client.rpush(
-            f"{self.queue_key}:dlq",
+            self.dlq_key,
             json.dumps({"task_id": task_id, "error": error_message[:500]}),
         )
 
+    def requeue_processing(self) -> int:
+        """Move all in-flight processing items back to the main queue after a worker crash."""
+        moved = 0
+        if not hasattr(self._client, "lmove"):
+            return 0
+        while True:
+            raw = self._client.lmove(self.processing_key, self.queue_key, "RIGHT", "LEFT")
+            if raw is None:
+                break
+            moved += 1
+        self._inflight_payloads.clear()
+        return moved
+
     def pending_count(self) -> int:
         return int(self._client.llen(self.queue_key))
+
+    def processing_count(self) -> int:
+        return int(self._client.llen(self.processing_key))

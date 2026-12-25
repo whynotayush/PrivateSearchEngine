@@ -157,6 +157,96 @@ export function ResultCard({
             </ul>
           )}
 
+          {(() => {
+            const signalBars: Array<{
+              label: string;
+              value: number;
+              pct: number;
+              display: string;
+            }> = [];
+            if (exp.bm25_score > 0) {
+              signalBars.push({
+                label: 'BM25F',
+                value: exp.bm25_score,
+                pct: Math.min(
+                  100,
+                  (exp.bm25_score / Math.max(exp.bm25_score, exp.final_score, 1)) * 100,
+                ),
+                display: exp.bm25_score.toFixed(2),
+              });
+            }
+            if (exp.semantic_similarity !== null && exp.semantic_similarity > 0) {
+              signalBars.push({
+                label: 'Semantic',
+                value: exp.semantic_similarity,
+                pct: Math.min(100, exp.semantic_similarity * 100),
+                display: exp.semantic_similarity.toFixed(3),
+              });
+            }
+            if (exp.title_match_ratio > 0) {
+              signalBars.push({
+                label: 'Title match',
+                value: exp.title_match_ratio,
+                pct: Math.min(100, exp.title_match_ratio * 100),
+                display: `${Math.round(exp.title_match_ratio * 100)}%`,
+              });
+            }
+            if ((exp.anchor_match_ratio ?? 0) > 0) {
+              const ar = exp.anchor_match_ratio ?? 0;
+              signalBars.push({
+                label: 'Anchor text',
+                value: ar,
+                pct: Math.min(100, ar * 100),
+                display: `${Math.round(ar * 100)}%`,
+              });
+            }
+            if ((exp.pagerank_score ?? 0) > 0) {
+              const pr = exp.pagerank_score ?? 0;
+              signalBars.push({
+                label: 'PageRank',
+                value: pr,
+                pct: Math.min(100, pr * 100),
+                display: pr.toFixed(3),
+              });
+            }
+            if ((exp.proximity_score ?? 0) > 0) {
+              const px = exp.proximity_score ?? 0;
+              signalBars.push({
+                label: 'Proximity',
+                value: px,
+                pct: Math.min(100, px * 100),
+                display: px.toFixed(3),
+              });
+            }
+            if (exp.freshness_score > 0) {
+              signalBars.push({
+                label: 'Freshness',
+                value: exp.freshness_score,
+                pct: Math.min(100, exp.freshness_score * 100),
+                display: exp.freshness_score.toFixed(2),
+              });
+            }
+            if (signalBars.length === 0) return null;
+            return (
+              <div className="mb-3 space-y-1.5" aria-label="Normalized signal bars">
+                {signalBars.map((bar) => (
+                  <div key={bar.label} className="flex items-center gap-2 text-[11px]">
+                    <span className="w-20 shrink-0 text-[var(--fg-muted)]">{bar.label}</span>
+                    <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent)]"
+                        style={{ width: `${Math.max(4, Math.round(bar.pct))}%` }}
+                      />
+                    </div>
+                    <span className="w-12 shrink-0 text-right font-mono text-[var(--fg)]">
+                      {bar.display}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+
           {exp.term_breakdown.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full text-left font-mono text-[11px]">
