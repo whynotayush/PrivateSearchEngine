@@ -94,3 +94,14 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend container image
+        run: docker build -t private-search-backend:ci ./backend
+
+      - name: Build frontend container image
+        run: docker build -t private-search-frontend:ci ./frontend
