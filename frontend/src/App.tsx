@@ -53,21 +53,54 @@ function buildPageWindow(current: number, total: number): number[] {
   return pages;
 }
 
+function readInitialUrlState() {
+  if (typeof window === 'undefined') {
+    return {
+      q: '',
+      mode: 'keyword' as SearchMode,
+      hasModeOverride: false,
+      page: 1,
+      pageSize: 10,
+      hasSizeOverride: false,
+      domain: '',
+      language: '',
+      sort: 'relevance' as SortOrder,
+    };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get('q')?.trim() || '';
+  const modeRaw = params.get('mode');
+  const hasModeOverride = modeRaw === 'keyword' || modeRaw === 'semantic' || modeRaw === 'hybrid';
+  const mode: SearchMode = hasModeOverride ? modeRaw : 'keyword';
+  const page = Math.max(1, Number(params.get('page')) || 1);
+  const rawSize = Number(params.get('size'));
+  const hasSizeOverride = Number.isInteger(rawSize) && rawSize >= 1 && rawSize <= 50;
+  const pageSize = hasSizeOverride ? rawSize : 10;
+  const domain = params.get('domain') || '';
+  const language = params.get('lang') || '';
+  const sort: SortOrder = params.get('sort') === 'date' ? 'date' : 'relevance';
+  return { q, mode, hasModeOverride, page, pageSize, hasSizeOverride, domain, language, sort };
+}
+
 export function App() {
   const { theme, toggleTheme } = useTheme();
   const { items: localHistory, addEntry, clearLocalHistory } = useLocalHistory();
 
-  const [query, setQuery] = useState('');
-  const [submittedQuery, setSubmittedQuery] = useState('');
-  const [mode, setMode] = useState<SearchMode>('keyword');
-  const [pageSize, setPageSize] = useState<number>(10);
-  const [domain, setDomain] = useState('');
-  const [language, setLanguage] = useState('');
+  const [initialUrl] = useState(readInitialUrlState);
+  const [query, setQuery] = useState(initialUrl.q);
+  const [submittedQuery, setSubmittedQuery] = useState(initialUrl.q);
+  const [mode, setMode] = useState<SearchMode>(initialUrl.mode);
+  const [pageSize, setPageSize] = useState<number>(initialUrl.pageSize);
+  const [domain, setDomain] = useState(initialUrl.domain);
+  const [language, setLanguage] = useState(initialUrl.language);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
-  const [sort, setSort] = useState<SortOrder>('relevance');
+  const [sort, setSort] = useState<SortOrder>(initialUrl.sort);
   const [safeSearch, setSafeSearch] = useState<SafeSearchMode>('moderate');
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(initialUrl.page);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [corpusOpen, setCorpusOpen] = useState(false);
@@ -79,7 +112,7 @@ export function App() {
   const [healthError, setHealthError] = useState<string | null>(null);
   const [appSettings, setAppSettings] = useState<ApplicationSettings | null>(null);
   const [searchResponse, setSearchResponse] = useState<SearchResponse | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(initialUrl.q));
   const [error, setError] = useState<string | null>(null);
   const [focusedResultIdx, setFocusedResultIdx] = useState(-1);
 
@@ -89,8 +122,8 @@ export function App() {
 
   const searchAbortRef = useRef<AbortController | null>(null);
   const docRequestIdRef = useRef(0);
-  const urlModeOverrideRef = useRef(false);
-  const urlSizeOverrideRef = useRef(false);
+  const urlModeOverrideRef = useRef(initialUrl.hasModeOverride);
+  const urlSizeOverrideRef = useRef(initialUrl.hasSizeOverride);
 
   const syncUrlParams = useCallback(
     (params: {
@@ -142,8 +175,35 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void loadSystemMetadata();
-  }, [loadSystemMetadata]);
+    let active = true;
+    Promise.all([fetchHealth(), fetchSettings()])
+      .then(([h, s]) => {
+        if (!active) return;
+        setHealth(h);
+        setHealthError(null);
+        setAppSettings(s);
+        if (!urlModeOverrideRef.current) setMode(s.default_search_mode);
+        setSafeSearch(s.safe_search_mode);
+        if (!urlSizeOverrideRef.current) setPageSize(s.default_page_size);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setHealthError(
+          err instanceof ApiError
+            ? `Backend status check failed (${err.message}).`
+            : 'Unable to reach search backend.',
+        );
+      });
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      active = false;
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const executeSearch = useCallback(
     async (
@@ -235,56 +295,55 @@ export function App() {
     [mode, domain, language, dateFrom, dateTo, sort, safeSearch, pageSize, addEntry, syncUrlParams],
   );
 
-  const executeSearchRef = useRef(executeSearch);
   useEffect(() => {
-    executeSearchRef.current = executeSearch;
-  }, [executeSearch]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const urlQ = params.get('q')?.trim();
-    if (!urlQ) {
+    if (!initialUrl.q) {
       return () => {
         searchAbortRef.current?.abort();
       };
     }
-    const urlModeRaw = params.get('mode');
-    const urlMode: SearchMode =
-      urlModeRaw === 'keyword' || urlModeRaw === 'semantic' || urlModeRaw === 'hybrid'
-        ? urlModeRaw
-        : 'keyword';
-    if (urlModeRaw === 'keyword' || urlModeRaw === 'semantic' || urlModeRaw === 'hybrid') {
-      urlModeOverrideRef.current = true;
-    }
-    const urlPage = Math.max(1, Number(params.get('page')) || 1);
-    const rawSize = Number(params.get('size'));
-    const hasUrlSize = Number.isInteger(rawSize) && rawSize >= 1 && rawSize <= 50;
-    const urlSize = hasUrlSize ? rawSize : 10;
-    if (hasUrlSize) {
-      urlSizeOverrideRef.current = true;
-    }
-    const urlDomain = params.get('domain') || '';
-    const urlLang = params.get('lang') || '';
-    const urlSort: SortOrder = params.get('sort') === 'date' ? 'date' : 'relevance';
-
-    setQuery(urlQ);
-    setMode(urlMode);
-    setDomain(urlDomain);
-    setLanguage(urlLang);
-    setSort(urlSort);
-    setPageSize(urlSize);
-    void executeSearchRef.current(urlQ, urlPage, {
-      mode: urlMode,
-      domain: urlDomain,
-      language: urlLang,
-      sort: urlSort,
-      pageSize: urlSize,
-    });
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+    searchDocuments(
+      {
+        q: initialUrl.q,
+        mode: initialUrl.mode,
+        page: initialUrl.page,
+        page_size: initialUrl.pageSize,
+        domain: initialUrl.domain || undefined,
+        language: initialUrl.language || undefined,
+        sort: initialUrl.sort,
+        safe_search: 'moderate',
+        explain: true,
+      },
+      controller.signal,
+    )
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setSearchResponse(res);
+          addEntry(initialUrl.q, res.effective_mode);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setSearchResponse(null);
+          setError(
+            err instanceof ApiError
+              ? err.message
+              : 'Unable to execute search request. Verify backend connectivity.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
     return () => {
-      searchAbortRef.current?.abort();
+      controller.abort();
     };
-  }, []);
+  }, [initialUrl, addEntry]);
 
   const handleResetFilters = () => {
     const nextMode = appSettings?.default_search_mode ?? 'keyword';
@@ -508,6 +567,15 @@ export function App() {
       </header>
 
       <main id="main-content" className="mx-auto max-w-5xl px-4 py-8">
+        {!isOnline && (
+          <div
+            role="status"
+            className="mb-4 rounded-xl border border-amber-400/50 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-300"
+          >
+            Offline mode — displaying cached PWA shell and previously searched results.
+          </div>
+        )}
+
         {healthError && (
           <div
             role="alert"
@@ -556,6 +624,9 @@ export function App() {
               </code>
               <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono">
                 site:domain.org
+              </code>
+              <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono">
+                !kw / !hyb / !date
               </code>
             </div>
 
@@ -932,21 +1003,23 @@ export function App() {
         )}
       </main>
 
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        settings={appSettings}
-        onSettingsUpdated={(next) => {
-          setAppSettings(next);
-          setMode(next.default_search_mode);
-          setSafeSearch(next.safe_search_mode);
-          setPageSize(next.default_page_size);
-        }}
-        adminToken={adminToken}
-        onAdminTokenChange={setAdminToken}
-        onClearLocalHistory={clearLocalHistory}
-        onLocalPreferencesReset={handleResetFilters}
-      />
+      {settingsOpen && (
+        <SettingsModal
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          settings={appSettings}
+          onSettingsUpdated={(next) => {
+            setAppSettings(next);
+            setMode(next.default_search_mode);
+            setSafeSearch(next.safe_search_mode);
+            setPageSize(next.default_page_size);
+          }}
+          adminToken={adminToken}
+          onAdminTokenChange={setAdminToken}
+          onClearLocalHistory={clearLocalHistory}
+          onLocalPreferencesReset={handleResetFilters}
+        />
+      )}
 
       <AdminDrawer
         open={adminOpen}
@@ -970,21 +1043,23 @@ export function App() {
         }}
       />
 
-      <CorpusModal
-        open={corpusOpen}
-        onClose={() => setCorpusOpen(false)}
-        onRunQuery={(qToRun) => {
-          setQuery(qToRun);
-          void executeSearch(qToRun, 1);
-        }}
-        onFilterDomain={(selectedDomain) => {
-          setDomain(selectedDomain);
-          setFiltersOpen(true);
-          if (submittedQuery) {
-            void executeSearch(submittedQuery, 1, { domain: selectedDomain });
-          }
-        }}
-      />
+      {corpusOpen && (
+        <CorpusModal
+          open={corpusOpen}
+          onClose={() => setCorpusOpen(false)}
+          onRunQuery={(qToRun) => {
+            setQuery(qToRun);
+            void executeSearch(qToRun, 1);
+          }}
+          onFilterDomain={(selectedDomain) => {
+            setDomain(selectedDomain);
+            setFiltersOpen(true);
+            if (submittedQuery) {
+              void executeSearch(submittedQuery, 1, { domain: selectedDomain });
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

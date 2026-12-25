@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 
-from app.api.dependencies import AdminAuthDep, ContainerDep
+from app.api.dependencies import AdminAuthDep, ContainerDep, IndexAuthDep
 from app.database.models import CrawlJob, Posting
 from app.ranking.pagerank import rebuild_link_graph_and_pagerank
 from app.schemas.api import (
@@ -28,7 +28,7 @@ router = APIRouter(tags=["index"])
 
 
 @router.get("/index/stats", response_model=IndexRebuildResponseSchema)
-def get_index_stats(container: ContainerDep, _: AdminAuthDep) -> IndexRebuildResponseSchema:
+def get_index_stats(container: ContainerDep, _: IndexAuthDep) -> IndexRebuildResponseSchema:
     """Return detailed inverted index and FTS5 statistics (admin only)."""
     with container.db.session() as session:
         stats = container.inverted_index.get_corpus_stats(session)
@@ -44,7 +44,7 @@ def get_index_stats(container: ContainerDep, _: AdminAuthDep) -> IndexRebuildRes
 
 @router.post("/index/rebuild", response_model=IndexRebuildResponseSchema)
 def rebuild_index(
-    request: Request, container: ContainerDep, _: AdminAuthDep
+    request: Request, container: ContainerDep, _: IndexAuthDep
 ) -> IndexRebuildResponseSchema:
     """Rebuild custom inverted index and SQLite FTS5 from canonical documents (admin only)."""
     with container.db.session() as session:
@@ -67,7 +67,7 @@ def rebuild_index(
 
 
 @router.post("/index/verify", response_model=IndexVerifyResponseSchema)
-def verify_index(container: ContainerDep, _: AdminAuthDep) -> IndexVerifyResponseSchema:
+def verify_index(container: ContainerDep, _: IndexAuthDep) -> IndexVerifyResponseSchema:
     """Verify inverted index invariants and FTS5 parity (admin only)."""
     with container.db.session() as session:
         report, fts5_count = container.index_manager.verify_integrity(session)
@@ -88,7 +88,7 @@ def verify_index(container: ContainerDep, _: AdminAuthDep) -> IndexVerifyRespons
 def reindex_embeddings(
     request: Request,
     container: ContainerDep,
-    _: AdminAuthDep,
+    _: IndexAuthDep,
     force: bool = Query(default=False),
 ) -> ReindexEmbeddingsResponseSchema:
     """Generate or rebuild document vectors for the active embedding model (admin only)."""
@@ -120,7 +120,7 @@ def reindex_embeddings(
 
 @router.post("/ranking/pagerank", response_model=PageRankResponseSchema)
 def recompute_pagerank(
-    request: Request, container: ContainerDep, _: AdminAuthDep
+    request: Request, container: ContainerDep, _: IndexAuthDep
 ) -> PageRankResponseSchema:
     """Rebuild directed page link graph and recompute damped PageRank scores (admin only)."""
     with container.db.session() as session:

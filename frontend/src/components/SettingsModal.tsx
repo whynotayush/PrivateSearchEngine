@@ -61,7 +61,6 @@ export function SettingsModal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
-  const settingsRef = useRef(settings);
 
   useFocusTrap(dialogRef, open);
 
@@ -70,38 +69,10 @@ export function SettingsModal({
   }, [onClose]);
 
   useEffect(() => {
-    settingsRef.current = settings;
-  }, [settings]);
-
-  useEffect(() => {
     if (!open) return;
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeBtnRef.current?.focus();
-
-    // Reset dirty edits and banners whenever the modal is opened fresh
-    setStatusMessage(null);
-    setErrorMessage(null);
-    const currentSettings = settingsRef.current;
-    if (currentSettings) {
-      setDefaultMode(currentSettings.default_search_mode);
-      setPageSize(currentSettings.default_page_size);
-      setMaxPageSize(currentSettings.max_page_size);
-      setBm25K1(currentSettings.bm25_k1);
-      setBm25B(currentSettings.bm25_b);
-      setRrfK(currentSettings.rrf_k);
-      setKeywordWeight(currentSettings.keyword_weight);
-      setSemanticWeight(currentSettings.semantic_weight);
-      setFreshnessWeight(currentSettings.freshness_weight);
-      setPagerankWeight(currentSettings.pagerank_weight ?? 0.15);
-      setAnchorWeight(currentSettings.anchor_weight ?? 0.25);
-      setRerankerMode(currentSettings.reranker_mode ?? 'none');
-      setRerankerTopK(currentSettings.reranker_top_k ?? 20);
-      setEmbeddingsEnabled(currentSettings.embeddings_enabled);
-      setEmbeddingModelName(currentSettings.embedding_model_name);
-      setSafeSearch(currentSettings.safe_search_mode);
-      setRetentionDays(currentSettings.history_retention_days);
-    }
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onCloseRef.current();

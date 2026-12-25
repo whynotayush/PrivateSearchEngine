@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Private Search Engine</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <span class="brand">Private Search Engine</span>
+        <button id="open-options" type="button" class="link-btn">Settings</button>
+      </header>
+      <form id="search-form" class="search-form">
+        <input
+          id="query-input"
+          type="search"
+          placeholder="Search or compute (e.g. 2+3*10)"
+          aria-label="Search query"
+          autocomplete="off"
+          autofocus
+        />
+        <select id="bang-select" aria-label="Search mode shortcut">
+          <option value="">Default</option>
+          <option value="!kw">!kw</option>
+          <option value="!hyb">!hyb</option>
+          <option value="!sem">!sem</option>
+          <option value="!date">!date</option>
+        </select>
+        <button type="submit" class="primary-btn">Go</button>
+      </form>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+      <section id="instant-box" class="instant-box" hidden>
+        <div id="instant-expr" class="instant-expr"></div>
+        <div id="instant-val" class="instant-val"></div>
+      </section>
+      <ul id="results" class="results" aria-label="Top search results"></ul>
+      <footer class="footer">
+        <button id="open-full" type="button" class="link-btn">Open full web interface</button>
+      </footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

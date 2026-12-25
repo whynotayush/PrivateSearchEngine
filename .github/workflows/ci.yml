@@ -80,6 +80,9 @@ jobs:
       - name: Production Vite build
         run: pnpm build
 
+      - name: Validate WebExtension MV3 and PWA Service Worker
+        run: node ../scripts/validate_extension.mjs
+
       - name: Dependency audit (pnpm audit)
         run: pnpm audit --audit-level=high
 
@@ -127,6 +130,8 @@ jobs:
           test "$UNAUTH_METRICS" = "401" -o "$UNAUTH_METRICS" = "403"
           UNAUTH_AUDIT=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/admin/audit)
           test "$UNAUTH_AUDIT" = "401" -o "$UNAUTH_AUDIT" = "403"
+          UNAUTH_KEYS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/admin/keys)
+          test "$UNAUTH_KEYS" = "401" -o "$UNAUTH_KEYS" = "403"
 
           docker run -d --name frontend --network pse-ci \
             -p 127.0.0.1:4173:4173 \

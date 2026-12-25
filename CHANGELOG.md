@@ -2,6 +2,23 @@
 
 All notable changes to Private Search Engine are documented in this file.
 
+## [0.4.0] - 2026-12-25
+
+### Added
+- **Multi-User Scoped API Keys & RBAC (`app/security/auth.py`, `app/api/routes/auth_keys.py`)**: Alembic migration `0004_v04_rbac_and_queue` adds `api_keys` (SHA-256 hashed, `hmac.compare_digest`, plaintext shown once on creation, instant revocation) supporting `read`, `crawl`, `index`, and `admin` scopes alongside bootstrap `PSE_ADMIN_API_KEY`, plus **API Keys (RBAC)** UI in `AdminDrawer`.
+- **PostgreSQL / `pgvector` Readiness & Durable Crawl Queue (`app/database/postgres_schema.py`, `app/crawler/queue_backend.py`)**: Dialect-aware engine pooling, conditional FTS5 bootstrap, idempotent `tsvector` GIN + `pgvector` HNSW DDL generator, optional `docker-compose.postgres.yml` overlay, `PersistentSQLQueue` (`crawl_queue_items`), and optional lazy-imported `RedisListQueue`.
+- **Isolated Headless JS-Render Sidecar Client (`app/crawler/js_renderer.py`)**: Optional `PSE_JS_RENDERER_URL` worker client validating every target URL for SSRF safety before forwarding, capping response bytes, and disabling ambient proxy env vars (`trust_env=False`).
+- **Local-Only Search Bangs (`app/retrieval/bangs.py`)**: `!kw`, `!hyb`, `!sem`, `!date`, `!latest`, `!rel`, `!strict`, `!safeoff`, `!mod`, and language bangs (`!en`, `!fr`, `!es`, `!de`, `!zh`, `!ja`, `!ko`, `!pt`, `!it`) resolved strictly locally without external redirects.
+- **Installable Offline-Capable Cross-Device PWA (`frontend/public/sw.js`, `manifest.webmanifest`)**: Versioned Service Worker precaching the app shell, network-first `/api/v1/search` caching with `X-PSE-Cache: offline` fallback (never caching admin/auth routes), manifest `shortcuts`, Android `share_target`, Apple PWA tags, and live offline status banner.
+- **Clean-Room Cross-Browser WebExtension (`extension/`)**: Original MV3 companion extension compatible with **Firefox 121+** and **Chromium** using strict `textContent` rendering (zero `innerHTML`), validated by `scripts/validate_extension.mjs` in CI.
+- **Dependency Upgrades & React 19 Compiler Lint Refactor**: Merged Dependabot PRs `#1` (`nginx:1.31-alpine`), `#3` (`jsdom@31.3.0`), `#4` (`@testing-library/jest-dom@8.0.0`), `#5` (`eslint-plugin-react-refresh@0.5.8`); upgraded `frontend/Dockerfile` to `node:26-alpine` (`npm install -g pnpm@10`), `globals@17.15.1`, and `eslint-plugin-react-hooks@7.1.1`; eliminated all 5 `react-hooks/set-state-in-effect` violations via lazy URL state init, derived suggestions, and conditional modal mounting.
+
+### Fixed
+- Configured SQLAlchemy `StaticPool` for SQLite `:memory:` URLs in `app/database/session.py` so in-memory schemas persist across sessions.
+- Replaced static `# type: ignore` lazy `redis` import with `importlib.import_module("redis")` for clean MyPy checking across environments.
+- Eliminated Ruff `S608` warning in `build_pgvector_query_sql()` with static parameterized SQL branches.
+- Added `frontend/src/vite-env.d.ts` (`/// <reference types="vite/client" />`) for `import.meta.env.PROD` typing.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

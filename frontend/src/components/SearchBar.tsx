@@ -26,7 +26,14 @@ export function SearchBar({
   const listboxId = useId();
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [suggestions, setSuggestions] = useState<SuggestItem[]>([]);
+  const [remoteSuggestions, setRemoteSuggestions] = useState<SuggestItem[]>([]);
+
+  const trimmedQuery = query.trim();
+  const localSuggestions: SuggestItem[] = recentHistory.slice(0, 6).map((h) => ({
+    text: h.query,
+    source: 'history',
+  }));
+  const suggestions = trimmedQuery ? remoteSuggestions : localSuggestions;
 
   useEffect(() => {
     const handleGlobalKey = (event: KeyboardEvent) => {
@@ -56,33 +63,26 @@ export function SearchBar({
   }, []);
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
-      const localItems: SuggestItem[] = recentHistory.slice(0, 6).map((h) => ({
-        text: h.query,
-        source: 'history',
-      }));
-      setSuggestions(localItems);
-      setActiveIndex(-1);
+    if (!trimmedQuery) {
       return;
     }
 
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetchSuggestions(trimmed, 7, controller.signal);
+        const res = await fetchSuggestions(trimmedQuery, 7, controller.signal);
         if (!controller.signal.aborted) {
-          setSuggestions(res.suggestions);
+          setRemoteSuggestions(res.suggestions);
           setActiveIndex(-1);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (!controller.signal.aborted) {
           const matchingLocal = recentHistory
-            .filter((h) => h.query.toLowerCase().includes(trimmed.toLowerCase()))
+            .filter((h) => h.query.toLowerCase().includes(trimmedQuery.toLowerCase()))
             .slice(0, 5)
             .map((h) => ({ text: h.query, source: 'history' as const }));
-          setSuggestions(matchingLocal);
+          setRemoteSuggestions(matchingLocal);
         }
       }
     }, 140);
@@ -91,7 +91,7 @@ export function SearchBar({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [query, recentHistory]);
+  }, [trimmedQuery, recentHistory]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
@@ -144,6 +144,7 @@ export function SearchBar({
           value={query}
           onChange={(e) => {
             onQueryChange(e.target.value);
+            setActiveIndex(-1);
             setOpen(true);
           }}
           onFocus={() => {

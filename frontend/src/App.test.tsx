@@ -380,6 +380,7 @@ describe('App search workflow', () => {
     expect(screen.getByText(/force recompute all cached embedding vectors/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /compute pagerank/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /backup database/i })).toBeInTheDocument();
+    expect(screen.getByText('API Keys (RBAC)')).toBeInTheDocument();
     expect(screen.getByText('Admin Audit Log')).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Close operations drawer'));
 

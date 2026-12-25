@@ -14,6 +14,7 @@ from app.database.models import Document
 from app.database.repositories import HistoryRepository, SettingsRepository
 from app.parser.html_parser import parse_html_document
 from app.ranking.pagerank import rebuild_link_graph_and_pagerank
+from app.retrieval.bangs import parse_local_bangs
 from app.retrieval.instant_answers import compute_instant_answer
 from app.retrieval.keyword_retriever import RetrievedCandidate, SearchFilters
 from app.retrieval.query_expansion import extract_related_terms
@@ -71,7 +72,14 @@ class SearchService:
         started = time.perf_counter()
         validate_date_range(date_from, date_to)
 
-        parsed = parse_search_query(q, self.container.analyzer)
+        bangs = parse_local_bangs(q)
+        effective_q = bangs.cleaned_query or q
+        mode = mode or bangs.mode
+        sort = bangs.sort or sort
+        safe_search = safe_search or bangs.safe_search
+        language = language or bangs.language
+
+        parsed = parse_search_query(effective_q, self.container.analyzer)
         effective_domain = validate_domain_filter(domain) or parsed.inline_domain
         effective_lang = validate_language_filter(language) or parsed.inline_language
 

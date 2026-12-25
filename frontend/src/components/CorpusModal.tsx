@@ -15,8 +15,8 @@ interface CorpusModalProps {
 export function CorpusModal({ open, onClose, onRunQuery, onFilterDomain }: CorpusModalProps) {
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loading = open && stats === null && error === null;
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -35,8 +35,6 @@ export function CorpusModal({ open, onClose, onRunQuery, onFilterDomain }: Corpu
     closeBtnRef.current?.focus();
 
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     Promise.all([fetchStats(), fetchHistory(20)])
       .then(([s, h]) => {
         if (!cancelled) {
@@ -48,9 +46,6 @@ export function CorpusModal({ open, onClose, onRunQuery, onFilterDomain }: Corpu
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Unable to load corpus insights.');
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
       });
 
     const onKey = (e: KeyboardEvent) => {

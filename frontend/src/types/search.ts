@@ -255,6 +255,21 @@ export interface AuditLogEntry {
   created_at: string;
 }
 
+export interface ApiKeyInfo {
+  id: number;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  is_active: boolean;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface ApiKeyCreated extends ApiKeyInfo {
+  plaintext_key: string;
+}
+
 export interface SearchQueryParams {
   q: string;
   mode?: SearchMode;

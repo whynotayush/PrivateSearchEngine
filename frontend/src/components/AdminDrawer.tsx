@@ -11,8 +11,10 @@ import {
 } from 'lucide-react';
 import {
   ApiError,
+  createApiKey,
   createCrawlJob,
   createDatabaseBackup,
+  fetchApiKeys,
   fetchAuditLogs,
   fetchStats,
   getCrawlJob,
@@ -20,10 +22,17 @@ import {
   rebuildIndex,
   recomputePageRank,
   reindexEmbeddings,
+  revokeApiKey,
   stopCrawlJob,
   verifyIndex,
 } from '../services/api';
-import type { AuditLogEntry, CrawlJob, IndexVerifyResponse, StatsResponse } from '../types/search';
+import type {
+  ApiKeyInfo,
+  AuditLogEntry,
+  CrawlJob,
+  IndexVerifyResponse,
+  StatsResponse,
+} from '../types/search';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
 interface AdminDrawerProps {
@@ -52,6 +61,10 @@ export function AdminDrawer({
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [jobs, setJobs] = useState<CrawlJob[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeyInfo[]>([]);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [newKeyScope, setNewKeyScope] = useState<'read' | 'crawl' | 'index' | 'admin'>('crawl');
+  const [mintedKey, setMintedKey] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<CrawlJob | null>(null);
   const [verifyReport, setVerifyReport] = useState<IndexVerifyResponse | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -74,12 +87,14 @@ export function AdminDrawer({
       const publicStats = await fetchStats();
       setStats(publicStats);
       if (adminToken.trim()) {
-        const [jobList, logs] = await Promise.all([
+        const [jobList, logs, keys] = await Promise.all([
           listCrawlJobs(adminToken),
           fetchAuditLogs(adminToken, 25),
+          fetchApiKeys(adminToken),
         ]);
         setJobs(jobList);
         setAuditLogs(logs);
+        setApiKeys(keys);
       }
     } catch (err) {
       setError(
@@ -228,6 +243,39 @@ export function AdminDrawer({
       setError(err instanceof ApiError ? err.message : 'PageRank computation failed.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCreateKey = async () => {
+    const clean = newKeyName.trim();
+    if (!clean) {
+      setError('Enter a name for the scoped API key.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setMintedKey(null);
+    try {
+      const created = await createApiKey({ name: clean, scopes: [newKeyScope] }, adminToken);
+      setNewKeyName('');
+      setMintedKey(created.plaintext_key);
+      setFeedback(`Created scoped key '${created.name}' (${created.scopes.join(', ')}).`);
+      await refreshStatsAndJobs();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to create API key.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeKey = async (keyId: number) => {
+    setError(null);
+    try {
+      await revokeApiKey(keyId, adminToken);
+      setFeedback(`Revoked API key #${keyId}.`);
+      await refreshStatsAndJobs();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to revoke API key.');
     }
   };
 
@@ -573,6 +621,69 @@ export function AdminDrawer({
                   </div>
                 ))}
               </div>
+            )}
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-[var(--border)] p-4">
+            <h3 className="text-sm font-semibold">API Keys (RBAC)</h3>
+            <div className="flex flex-wrap gap-2 text-xs">
+              <input
+                type="text"
+                value={newKeyName}
+                onChange={(e) => setNewKeyName(e.target.value)}
+                placeholder="Key label (e.g. ci-crawler)"
+                className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5"
+              />
+              <select
+                aria-label="API key scope"
+                value={newKeyScope}
+                onChange={(e) =>
+                  setNewKeyScope(e.target.value as 'read' | 'crawl' | 'index' | 'admin')
+                }
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+              >
+                <option value="read">read</option>
+                <option value="crawl">crawl</option>
+                <option value="index">index</option>
+                <option value="admin">admin</option>
+              </select>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleCreateKey()}
+                className="rounded-lg border border-[var(--border)] px-3 py-1.5 font-medium hover:bg-[var(--surface-muted)]"
+              >
+                Create Key
+              </button>
+            </div>
+            {mintedKey && (
+              <div className="break-all rounded-lg bg-amber-500/15 px-3 py-2 font-mono text-[11px] text-amber-900 dark:text-amber-200">
+                Shown once — store safely: {mintedKey}
+              </div>
+            )}
+            {apiKeys.length > 0 && (
+              <ul className="space-y-1.5 font-mono text-[11px]">
+                {apiKeys.map((k) => (
+                  <li
+                    key={k.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] px-2.5 py-1.5"
+                  >
+                    <span className="truncate">
+                      {k.name} ({k.key_prefix}…) [{k.scopes.join(',')}] ·{' '}
+                      {k.is_active ? 'active' : 'revoked'}
+                    </span>
+                    {k.is_active && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeKey(k.id)}
+                        className="shrink-0 rounded border border-red-400 px-2 py-0.5 text-red-600 dark:text-red-400"
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
 

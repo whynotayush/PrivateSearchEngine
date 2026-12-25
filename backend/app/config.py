@@ -22,7 +22,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "Private Search Engine"
-    app_version: str = "0.3.0"
+    app_version: str = "0.4.0"
     env: str = "development"
     debug: bool = False
     log_level: str = "INFO"
@@ -43,6 +43,9 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = "sqlite:///./data/private_search.db"
+    queue_backend: str = "sql"  # sql | redis
+    redis_url: str = ""
+    js_renderer_url: str = ""
 
     # Crawler
     crawler_user_agent: str = "PrivateSearchEngineBot/0.1 (+https://localhost/bot-policy)"

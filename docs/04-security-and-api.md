@@ -16,7 +16,8 @@
 
 All settings use the `PSE_` environment prefix:
 
-- `PSE_DATABASE_URL`: SQLite connection string (default `sqlite:///./data/private_search.db`).
+- `PSE_DATABASE_URL`: SQLite connection string (default `sqlite:///./data/private_search.db`) or PostgreSQL (`postgresql+psycopg://...`).
+- `PSE_QUEUE_BACKEND` (`sql` | `redis`), `PSE_REDIS_URL`, `PSE_JS_RENDERER_URL` (optional isolated render sidecar).
 - `PSE_ADMIN_API_KEY`: Secret token protecting administrative endpoints (empty by default = fail-closed).
 - `PSE_ALLOWED_ORIGINS`: JSON list of permitted CORS origins.
 - `PSE_CRAWLER_USER_AGENT`, `PSE_CRAWLER_DEFAULT_DELAY_SECONDS`, `PSE_CRAWLER_TIMEOUT_SECONDS`, `PSE_CRAWLER_MAX_CONCURRENCY`, `PSE_CRAWLER_MAX_REDIRECTS`, `PSE_CRAWLER_MAX_RESPONSE_BYTES`, `PSE_CRAWLER_RESPECT_ROBOTS`.
@@ -59,6 +60,9 @@ Interactive OpenAPI schemas are served at `/docs` and `/openapi.json`.
 | `POST /api/v1/index/verify` | Audit DF, TTF, `total_tokens`, `avgdl`, orphan postings, and FTS5 parity |
 | `POST /api/v1/ranking/pagerank` | Rebuild directed `page_links` graph and recompute damped PageRank scores |
 | `POST /api/v1/index/backup` | Create consistent online SQLite `.backup()` snapshot in `<db_dir>/backups/` (returns filename, byte size, SHA-256; rejects `:memory:`) |
+| `POST /api/v1/admin/keys` | Mint scoped RBAC API key (`read`/`crawl`/`index`/`admin`, plaintext returned once) |
+| `GET /api/v1/admin/keys` | List API key metadata (prefix, scopes, status, timestamps — never hash or plaintext) |
+| `DELETE /api/v1/admin/keys/{key_id}` | Revoke an existing scoped API key immediately |
 | `GET /api/v1/admin/audit` | List immutable administrative mutation records (`sha256:` actor fingerprints, never raw credentials) |
 | `GET /api/v1/metrics` | Non-PII operational metrics in Prometheus `text/plain; version=0.0.4` format (never exposes queries, URLs, or secrets) |
 | `POST /api/v1/embeddings/reindex` | Generate or rebuild vector embeddings for active model version (`force=true` recomputes cached vectors) and invalidate vector cache |

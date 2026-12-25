@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Private Search Engine Extension Options</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <h1 class="brand" style="font-size: 15px; margin: 0">Instance Settings</h1>
+      <form id="options-form" style="display: flex; flex-direction: column; gap: 8px">
+        <label style="font-size: 12px; display: flex; flex-direction: column; gap: 4px">
+          <span>Self-hosted Private Search Engine URL</span>
+          <input
+            id="base-url"
+            type="url"
+            required
+            placeholder="http://127.0.0.1:4173"
+            style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg)"
+          />
+        </label>
+        <button type="submit" class="primary-btn">Save URL</button>
+      </form>
+      <div id="options-status" class="status" role="status" aria-live="polite"></div>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

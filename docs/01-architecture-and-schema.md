@@ -117,6 +117,8 @@ erDiagram
 - `documents`: Canonical extracted page record with `normalized_url` uniqueness, metadata, `etag`/`last_modified` conditional crawl validators, `outgoing_links_json`, `pagerank_score`, `content_hash`, 16-hex `simhash`, self-referential `is_duplicate_of_id` (with earliest-duplicate promotion when deleting a canonical document), and field token counts (`token_count`, `title_token_count`, `headings_token_count`).
 - `page_links`: Directed canonical hyperlink graph (`source_doc_id`, `target_doc_id`, `anchor_text` with FK cascades and `ix_page_links_target_doc_id`, expanded in Alembic migration `0003_v03_anchor_rerank_audit`).
 - `admin_audit_logs`: Append-only audit trail for mutating administrative actions storing one-way `sha256:` actor fingerprints (never raw tokens).
+- `api_keys`: Multi-user scoped RBAC credentials (`read`/`crawl`/`index`/`admin`) stored solely as SHA-256 digests with `key_prefix`, `is_active`, `last_used_at`, and `revoked_at` (Alembic migration `0004_v04_rbac_and_queue`).
+- `crawl_queue_items`: Durable SQL-backed crawl queue table compatible with both SQLite and PostgreSQL (`app/crawler/queue_backend.py`).
 - `vocabulary_terms` & `postings`: Relational storage for the custom positional inverted index storing raw word positions (preserving stopword gaps for exact phrase matching).
 - `documents_fts`: SQLite `FTS5` virtual table (`unicode61 remove_diacritics 2`) kept synchronized with canonical `documents` alongside `documents_fts_vocab`.
 - `document_embeddings`: L2-normalized `float32` BLOB vectors keyed with `model_name`, `model_version`, `dimensions`, and `content_hash`.

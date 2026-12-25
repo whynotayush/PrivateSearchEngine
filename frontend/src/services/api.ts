@@ -1,4 +1,6 @@
 import type {
+  ApiKeyCreated,
+  ApiKeyInfo,
   ApplicationSettings,
   AuditLogEntry,
   BackupResponse,
@@ -224,6 +226,25 @@ export async function createDatabaseBackup(adminToken: string): Promise<BackupRe
 
 export async function fetchAuditLogs(adminToken: string, limit = 30): Promise<AuditLogEntry[]> {
   return requestJson<AuditLogEntry[]>(`/admin/audit?limit=${limit}`, { adminToken });
+}
+
+export async function fetchApiKeys(adminToken: string): Promise<ApiKeyInfo[]> {
+  return requestJson<ApiKeyInfo[]>('/admin/keys', { adminToken });
+}
+
+export async function createApiKey(
+  payload: { name: string; scopes: Array<'read' | 'crawl' | 'index' | 'admin'> },
+  adminToken: string,
+): Promise<ApiKeyCreated> {
+  return requestJson<ApiKeyCreated>('/admin/keys', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    adminToken,
+  });
+}
+
+export async function revokeApiKey(keyId: number, adminToken: string): Promise<void> {
+  return requestJson<void>(`/admin/keys/${keyId}`, { method: 'DELETE', adminToken });
 }
 
 export function buildExportUrl(params: {

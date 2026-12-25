@@ -51,8 +51,7 @@
 
 ## 5. Future Roadmap
 
-- Distributed crawl frontier & worker queue backed by PostgreSQL/Redis with HNSW vector indexing (`pgvector` / Qdrant) behind existing `IndexBackend` and `VectorStore` interfaces.
-- Optional headless browser rendering worker strictly isolated behind SSRF network egress proxies.
-- Multi-user authentication / RBAC layered atop existing `admin_audit_logs` fingerprinting.
+- Optional live PostgreSQL + Redis CI integration job exercising `docker-compose.postgres.yml` and `pgvector` HNSW indexes end-to-end.
 - Full transitive hash-pinned Python lockfiles generated on a manylinux build host (`pip-compile --generate-hashes`).
-- React 19 Compiler lint refactor to unblock `eslint-plugin-react-hooks@7` (PR `#7`), and replacing `corepack` with `npm install -g pnpm@10` in `frontend/Dockerfile` if migrating off Node 22 LTS to Node 26+ (PR `#2`).
+- Native desktop wrapper builds (e.g., Tauri via GitHub Actions matrix for Windows/macOS/Linux) if native OS installers are ever requested beyond the installable PWA and Firefox/Chromium MV3 WebExtension.
+- Optional native Chromium Web Store / Mozilla AMO signed extension publishing pipeline.

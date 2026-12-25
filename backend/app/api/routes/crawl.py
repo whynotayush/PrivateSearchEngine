@@ -7,7 +7,7 @@ import json
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
-from app.api.dependencies import AdminAuthDep, ContainerDep, CrawlServiceDep
+from app.api.dependencies import ContainerDep, CrawlAuthDep, CrawlServiceDep
 from app.database.models import CrawlAttempt, CrawlJob
 from app.database.repositories import CrawlJobRepository
 from app.schemas.api import CrawlAttemptSchema, CrawlJobCreateSchema, CrawlJobResponseSchema
@@ -64,7 +64,7 @@ async def create_crawl_job(
     request: Request,
     container: ContainerDep,
     crawl_service: CrawlServiceDep,
-    _: AdminAuthDep,
+    _: CrawlAuthDep,
 ) -> CrawlJobResponseSchema:
     """Validate seed URLs for SSRF safety and launch or execute a crawl job (admin only)."""
     if payload.run_immediately and payload.max_pages > 50:
@@ -149,7 +149,7 @@ async def create_crawl_job(
 @router.get("", response_model=list[CrawlJobResponseSchema])
 def list_crawl_jobs(
     container: ContainerDep,
-    _: AdminAuthDep,
+    _: CrawlAuthDep,
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> list[CrawlJobResponseSchema]:
@@ -163,7 +163,7 @@ def list_crawl_jobs(
 def get_crawl_job(
     job_id: int,
     container: ContainerDep,
-    _: AdminAuthDep,
+    _: CrawlAuthDep,
 ) -> CrawlJobResponseSchema:
     """Get crawl job status and URL attempt log (admin only)."""
     with container.db.session() as session:
@@ -183,7 +183,7 @@ def stop_crawl_job(
     job_id: int,
     request: Request,
     container: ContainerDep,
-    _: AdminAuthDep,
+    _: CrawlAuthDep,
 ) -> CrawlJobResponseSchema:
     """Request graceful stop of a pending or running crawl job (admin only)."""
     with container.db.session() as session:

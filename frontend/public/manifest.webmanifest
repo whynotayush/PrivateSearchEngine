@@ -13,5 +13,27 @@
       "type": "image/svg+xml",
       "purpose": "any maskable"
     }
-  ]
+  ],
+  "shortcuts": [
+    {
+      "name": "Keyword Search",
+      "short_name": "Keyword",
+      "url": "/?mode=keyword",
+      "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Hybrid RRF Search",
+      "short_name": "Hybrid",
+      "url": "/?mode=hybrid",
+      "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    }
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "q"
+    }
+  }
 }
