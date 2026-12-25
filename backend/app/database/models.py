@@ -153,6 +153,7 @@ class Document(Base):
     headings_token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pagerank_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     outgoing_links_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    outgoing_link_anchors_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     crawled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -182,6 +183,7 @@ class PageLink(Base):
     target_doc_id: Mapped[int] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
     )
+    anchor_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
 
 class VocabularyTerm(Base):
@@ -305,6 +307,9 @@ class ApplicationSettings(Base):
     semantic_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.35)
     freshness_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.10)
     pagerank_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.15)
+    anchor_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.25)
+    reranker_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="none")
+    reranker_top_k: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
     safe_search_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="moderate")
     history_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     embeddings_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -313,4 +318,20 @@ class ApplicationSettings(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class AdminAuditLog(Base):
+    """Append-only audit record for mutating administrative actions (never logs raw secrets)."""
+
+    __tablename__ = "admin_audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_fingerprint: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="ok")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
     )

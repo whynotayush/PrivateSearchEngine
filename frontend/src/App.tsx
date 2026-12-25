@@ -81,6 +81,7 @@ export function App() {
   const [searchResponse, setSearchResponse] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [focusedResultIdx, setFocusedResultIdx] = useState(-1);
 
   const [inspectedDoc, setInspectedDoc] = useState<DocumentDetail | null>(null);
   const [docLoading, setDocLoading] = useState(false);
@@ -178,6 +179,7 @@ export function App() {
 
       setSubmittedQuery(trimmed);
       setPage(targetPage);
+      setFocusedResultIdx(-1);
       setLoading(true);
       setError(null);
       syncUrlParams({
@@ -348,6 +350,36 @@ export function App() {
       setError(err instanceof ApiError ? err.message : 'Unable to delete document.');
     }
   };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (settingsOpen || adminOpen || corpusOpen || inspectedDoc !== null) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase() ?? '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      const list = searchResponse?.results ?? [];
+      if (list.length === 0) return;
+      if (e.key === 'j') {
+        e.preventDefault();
+        setFocusedResultIdx((prev) => Math.min(list.length - 1, prev + 1));
+      } else if (e.key === 'k') {
+        e.preventDefault();
+        setFocusedResultIdx((prev) => Math.max(0, prev - 1));
+      } else if (e.key === 'Enter' && focusedResultIdx >= 0 && focusedResultIdx < list.length) {
+        const chosen = list[focusedResultIdx];
+        if (chosen?.url && /^https?:\/\//i.test(chosen.url)) {
+          e.preventDefault();
+          window.open(chosen.url, '_blank', 'noopener,noreferrer');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [settingsOpen, adminOpen, corpusOpen, inspectedDoc, searchResponse, focusedResultIdx]);
 
   const hasSearched = submittedQuery.length > 0;
   const canDelete = adminToken.trim().length > 0;
@@ -812,16 +844,42 @@ export function App() {
               )}
 
             <div className="space-y-4">
-              {searchResponse?.results.map((item) => (
+              {searchResponse?.results.map((item, idx) => (
                 <ResultCard
                   key={item.document_id}
                   result={item}
+                  focused={idx === focusedResultIdx}
                   canDelete={canDelete}
                   onDeleteDocument={(docId) => void handleDeleteDocument(docId)}
                   onInspectDocument={(docId) => void handleInspectDocument(docId)}
                 />
               ))}
             </div>
+
+            {!loading &&
+              searchResponse?.related_queries &&
+              searchResponse.related_queries.length > 0 && (
+                <section
+                  aria-label="Related searches"
+                  className="flex flex-wrap items-center gap-2 pt-2 text-xs text-[var(--fg-muted)]"
+                >
+                  <span className="font-medium">Related:</span>
+                  {searchResponse.related_queries.map((term) => (
+                    <button
+                      key={term}
+                      type="button"
+                      onClick={() => {
+                        const nextQ = `${submittedQuery} ${term}`.trim();
+                        setQuery(nextQ);
+                        void executeSearch(nextQ, 1);
+                      }}
+                      className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[var(--fg)] hover:border-[var(--accent)]"
+                    >
+                      + {term}
+                    </button>
+                  ))}
+                </section>
+              )}
 
             {searchResponse && searchResponse.total_pages > 1 && (
               <nav

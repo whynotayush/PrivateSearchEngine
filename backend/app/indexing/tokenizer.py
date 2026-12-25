@@ -6,7 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from app.indexing.stemmer import porter_stem
+from app.indexing.stemmer import stem_word
 
 ENGLISH_STOPWORDS = frozenset(
     {
@@ -65,6 +65,31 @@ ENGLISH_STOPWORDS = frozenset(
 )
 
 _TOKEN_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
+_CJK_RUN_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+",
+    re.UNICODE,
+)
+
+
+def _segment_cjk_token(token: str) -> list[str]:
+    """Expand contiguous CJK runs into overlapping bigrams (singleton for length-1 runs)."""
+    if not _CJK_RUN_RE.search(token):
+        return [token]
+    parts: list[str] = []
+    pos = 0
+    for match in _CJK_RUN_RE.finditer(token):
+        if match.start() > pos:
+            parts.append(token[pos : match.start()])
+        run = match.group(0)
+        if len(run) == 1:
+            parts.append(run)
+        else:
+            for i in range(len(run) - 1):
+                parts.append(run[i : i + 2])
+        pos = match.end()
+    if pos < len(token):
+        parts.append(token[pos:])
+    return [p for p in parts if p]
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +120,7 @@ class TextAnalyzer:
         min_token_length: int = 1,
         max_token_length: int = 64,
         stopwords: frozenset[str] = ENGLISH_STOPWORDS,
+        default_language: str = "en",
     ) -> None:
         self.enable_stemming = enable_stemming
         self.remove_stopwords = remove_stopwords
@@ -102,8 +128,15 @@ class TextAnalyzer:
         self.min_token_length = min_token_length
         self.max_token_length = max_token_length
         self.stopwords = stopwords
+        self.default_language = default_language
 
-    def normalize_term(self, raw_term: str, *, apply_stemming: bool | None = None) -> str:
+    def normalize_term(
+        self,
+        raw_term: str,
+        *,
+        apply_stemming: bool | None = None,
+        language: str | None = None,
+    ) -> str:
         """Normalize a single term (NFKC, strip punctuation, accent fold, lowercase, stem)."""
         nfkc = unicodedata.normalize("NFKC", raw_term)
         matches = _TOKEN_PATTERN.findall(nfkc)
@@ -116,40 +149,62 @@ class TextAnalyzer:
         if len(term) < self.min_token_length:
             return ""
         use_stem = self.enable_stemming if apply_stemming is None else apply_stemming
-        if use_stem:
-            term = porter_stem(term)
+        if use_stem and not _CJK_RUN_RE.search(term):
+            term = stem_word(term, language=language or self.default_language)
         return term[: self.max_token_length]
 
     def tokenize_with_raw_positions(
-        self, text: str, *, preserve_stopwords: bool = False
+        self,
+        text: str,
+        *,
+        preserve_stopwords: bool = False,
+        language: str | None = None,
     ) -> list[tuple[str, int]]:
-        """Tokenize text into (term, raw_word_position) pairs preserving stopword gaps."""
+        """Tokenize text into (term, raw_word_position) pairs preserving stopword gaps and CJK."""
         if not text:
             return []
+        active_lang = language or self.default_language
         positioned: list[tuple[str, int]] = []
         nfkc = unicodedata.normalize("NFKC", text)
         raw_pos = 0
         for match in _TOKEN_PATTERN.finditer(nfkc):
             raw = match.group(0)
-            folded = strip_accents(raw) if self.fold_accents else raw
-            lowered = folded.lower()
-            if len(lowered) < self.min_token_length:
-                continue
-            pos = raw_pos
-            raw_pos += 1
-            if not preserve_stopwords and self.remove_stopwords and lowered in self.stopwords:
-                continue
-            stemmed = porter_stem(lowered) if self.enable_stemming else lowered
-            if stemmed:
-                positioned.append((stemmed[: self.max_token_length], pos))
+            for piece in _segment_cjk_token(raw):
+                is_cjk = bool(_CJK_RUN_RE.search(piece))
+                folded = strip_accents(piece) if (self.fold_accents and not is_cjk) else piece
+                lowered = folded.lower()
+                if len(lowered) < self.min_token_length:
+                    continue
+                pos = raw_pos
+                raw_pos += 1
+                if (
+                    not is_cjk
+                    and not preserve_stopwords
+                    and self.remove_stopwords
+                    and lowered in self.stopwords
+                ):
+                    continue
+                stemmed = (
+                    stem_word(lowered, language=active_lang)
+                    if (self.enable_stemming and not is_cjk)
+                    else lowered
+                )
+                if stemmed:
+                    positioned.append((stemmed[: self.max_token_length], pos))
         return positioned
 
-    def tokenize(self, text: str, *, preserve_stopwords: bool = False) -> list[str]:
+    def tokenize(
+        self,
+        text: str,
+        *,
+        preserve_stopwords: bool = False,
+        language: str | None = None,
+    ) -> list[str]:
         """Analyze text into normalized index/query tokens."""
         return [
             term
             for term, _ in self.tokenize_with_raw_positions(
-                text, preserve_stopwords=preserve_stopwords
+                text, preserve_stopwords=preserve_stopwords, language=language
             )
         ]
 

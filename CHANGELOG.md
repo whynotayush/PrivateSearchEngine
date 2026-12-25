@@ -2,6 +2,20 @@
 
 All notable changes to Private Search Engine are documented in this file.
 
+## [0.3.0] - 2026-12-25
+
+### Added
+- **Anchor-Text Extraction, Graph Storage & Scoring**: Extracts descriptive non-generic anchor text into `Document.outgoing_link_anchors_json` and `PageLink.anchor_text` (Alembic migration `0003_v03_anchor_rerank_audit`), scores incoming anchor matches (`anchor_weight`), and surfaces `anchor_match_ratio` in `RankingExplanation` and `ResultCard`.
+- **Multi-Language Stemming & CJK Bigram Segmentation**: Pure-Python `stem_word()` dispatcher supporting `en` (Porter), `es`, `fr`, and `de` light stemmers plus overlapping CJK bigram tokenization (Han, Hiragana, Katakana, Hangul) in `TextAnalyzer`.
+- **Pluggable Second-Stage Reranking (`app/ranking/reranker.py`)**: `ProximityReranker` (O(T log Q) k-way min-heap minimum covering window with `0.8 * tightness + 0.2` in-order bonus) and optional local `OnnxCrossEncoderReranker` (`reranker_mode` & `reranker_top_k` configurable in `SettingsModal`).
+- **Pure-NumPy IVF-Flat ANN Vector Index (`app/embeddings/ann_index.py`)**: Deterministic spherical K-Means++ Voronoi partitioning integrated into `VectorStore` above `vector_ann_threshold` (default `512`).
+- **Immutable Admin Audit Log (`app/services/audit.py`)**: Append-only `admin_audit_logs` table recording all mutating admin endpoints with one-way `sha256:` token fingerprints (never raw credentials), exposed at `GET /api/v1/admin/audit` (admin-only) and rendered in `AdminDrawer`.
+- **Local Related-Query Expansion & Keyboard Navigation**: Privacy-safe co-occurring **Related** query chips extracted from top result titles/headings (`app/retrieval/query_expansion.py`), plus `j`/`k`/`Enter` result navigation in `App.tsx`.
+- **Expanded IR Evaluation Harness (`benchmarks/ir_eval.py`)**: Compares 5 pipelines (`bm25f`, `bm25f_plus_pagerank`, `bm25f_pagerank_anchor`, `proximity_reranked`, `hybrid_rrf_reranked`), achieving `MRR = 1.0000` and `NDCG@5 = 0.9221` with Hybrid RRF + Reranked.
+
+### Fixed
+- Reserved `0.2` headroom in `compute_min_span_proximity()` so adjacent in-order term windows (`1.0`) strictly outrank adjacent reversed windows (`0.8`).
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

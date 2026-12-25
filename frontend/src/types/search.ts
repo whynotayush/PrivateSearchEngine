@@ -1,6 +1,7 @@
 export type SearchMode = 'keyword' | 'semantic' | 'hybrid';
 export type SortOrder = 'relevance' | 'date';
 export type SafeSearchMode = 'off' | 'moderate' | 'strict';
+export type RerankerMode = 'none' | 'proximity' | 'onnx_cross_encoder';
 
 export interface SnippetSegment {
   text: string;
@@ -30,9 +31,12 @@ export interface RankingExplanation {
   rrf_score: number | null;
   title_match_ratio: number;
   headings_match_ratio: number;
+  anchor_match_ratio?: number;
   exact_phrase_match: boolean;
   freshness_score: number;
   pagerank_score?: number;
+  proximity_score?: number;
+  rerank_score?: number | null;
   domain_boost: number;
   query_coverage_ratio: number;
   signals_summary: string[];
@@ -86,6 +90,7 @@ export interface SearchResponse {
   duration_ms: number;
   did_you_mean?: string | null;
   instant_answer?: InstantAnswer | null;
+  related_queries?: string[];
   facets?: SearchFacets;
   results: SearchResultItem[];
 }
@@ -160,6 +165,9 @@ export interface ApplicationSettings {
   semantic_weight: number;
   freshness_weight: number;
   pagerank_weight?: number;
+  anchor_weight?: number;
+  reranker_mode?: RerankerMode;
+  reranker_top_k?: number;
   safe_search_mode: SafeSearchMode;
   history_retention_days: number;
   embeddings_enabled: boolean;
@@ -234,6 +242,16 @@ export interface BackupResponse {
   filename: string;
   size_bytes: number;
   sha256: string;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  action: string;
+  target: string;
+  actor_fingerprint: string;
+  status: string;
+  detail: string;
   created_at: string;
 }
 

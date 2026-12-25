@@ -15,9 +15,9 @@ It does **not** depend on Google, Bing, SerpAPI, Tavily, or any external search 
 - **Responsible Async Crawler (`app/crawler/`)**: URL normalization, deduplication, bounded concurrent domain-aware crawl frontier, RFC 9309 `robots.txt` (`Allow`/`Disallow`/`Crawl-delay`/`Sitemap`) caching (transient errors uncached), page-level `X-Robots-Tag` and `<meta name="robots">` (`noindex`/`nofollow`/`none`) enforcement, conditional re-crawling (`ETag`/`Last-Modified`/`304 Not Modified`), XXE-safe XML sitemap discovery (`app/crawler/sitemap.py`) with proactive `/sitemap.xml` probing, HTTP `429`/`503` (`Retry-After` seconds + HTTP-date) backoff, charset detection, and graceful cancellation.
 - **SSRF & DNS-Rebinding Hardening (`app/security/`)**: Rejects non-HTTP(S) schemes, embedded credentials, internal/loopback/private/link-local/CGNAT/reserved IPs, validates every manual redirect hop, and pins resolved IPs (`Host` + TLS `sni_hostname`).
 - **Resilient HTML Extraction & Dedup (`app/parser/`)**: `lxml` primary + `BeautifulSoup4` fallback parser stripping scripts/styles/nav/ads/footers, extracting metadata & JSON-LD fields, computing SHA-256 exact hashes and 64-bit SimHash near-duplicate fingerprints.
-- **Dual-Layer Indexing & Link Graph (`app/indexing/`, `app/ranking/pagerank.py`)**: Custom positional inverted index (`vocabulary_terms` + `postings`) with configurable Porter stemming and stop-word filtering, paired with transactionally synchronized SQLite `FTS5` (`documents_fts` + `documents_fts_vocab`), directed `page_links` graph, online SQLite `.backup()` hot snapshots, and admin-protected Prometheus `/api/v1/metrics`.
-- **Information Retrieval & Transparent Ranking (`app/ranking/`, `app/retrieval/`)**: Recursive-descent boolean AST (`AND`/`OR`/`-exclude`/`"exact phrase"`/`prefix*`/`site:`/`domain:`/`lang:`) query parser, field-weighted BM25F (`title`, `headings`, `body`) plus exact Okapi BM25 ($k_1, b$), damped iterative PageRank authority scoring, fuzzy OSA Damerau-Levenshtein "Did you mean?" spellcheck, pre-pagination domain/language facets, zero-network local Instant Answers (safe AST math, unit & base conversions), optional local semantic retrieval (`app/embeddings/`, including pure-Python `WordPieceTokenizer` + `onnx_local` ONNX Runtime provider) with cosine similarity and dynamic reload, Reciprocal Rank Fusion (RRF), XSS-safe structured snippet highlighting, CSV/JSON export with formula neutralization, and per-result `RankingExplanation` telemetry.
-- **Accessible Search Interface (`frontend/`)**: Responsive React + TypeScript + Vite + Tailwind UI with autocomplete suggestions (`combobox`), Instant Answer card, clickable "Did you mean?" recovery, toggleable facet chips (`aria-pressed`), JSON/CSV filter-parity export links, OpenSearch (`/opensearch.xml`) + PWA manifest/SVG icon, URL query-param sync, `AbortController` cancellation, Corpus Insights (`CorpusModal`), document inspector/deletion, local search history controls, settings (including `PageRank Weight`), and token-protected Crawl & Index drawer (`Compute PageRank`, `Backup Database`, `forceReindex`).
+- **Dual-Layer Indexing & Link Graph (`app/indexing/`, `app/ranking/pagerank.py`)**: Custom positional inverted index (`vocabulary_terms` + `postings`) with multi-language stemming (`en` Porter, `es`/`fr`/`de` light stemmers), CJK bigram segmentation, and stop-word filtering, paired with transactionally synchronized SQLite `FTS5` (`documents_fts` + `documents_fts_vocab`), directed `page_links` graph with extracted anchor text, online SQLite `.backup()` hot snapshots, immutable SHA-256-fingerprinted admin audit logs, and admin-protected Prometheus `/api/v1/metrics`.
+- **Information Retrieval & Transparent Ranking (`app/ranking/`, `app/retrieval/`)**: Recursive-descent boolean AST (`AND`/`OR`/`-exclude`/`"exact phrase"`/`prefix*`/`site:`/`domain:`/`lang:`) query parser, field-weighted BM25F (`title`, `headings`, `body`) plus exact Okapi BM25 ($k_1, b$), damped iterative PageRank authority scoring, incoming anchor-text matching, pluggable second-stage reranking (`none`, minimum-span `proximity`, optional `onnx_cross_encoder`), fuzzy OSA Damerau-Levenshtein "Did you mean?" spellcheck, local related-query expansion, pre-pagination domain/language facets, zero-network local Instant Answers (safe AST math, unit & base conversions), optional local semantic retrieval (`app/embeddings/`, including pure-Python `WordPieceTokenizer` + `onnx_local` ONNX Runtime provider + deterministic NumPy `IVFFlatIndex` ANN index), Reciprocal Rank Fusion (RRF), XSS-safe structured snippet highlighting, CSV/JSON export with formula neutralization, and per-result `RankingExplanation` telemetry.
+- **Accessible Search Interface (`frontend/`)**: Responsive React + TypeScript + Vite + Tailwind UI with autocomplete suggestions (`combobox`), Instant Answer card, clickable "Did you mean?" recovery, local **Related** query chips, `j`/`k`/`Enter` result keyboard navigation, toggleable facet chips (`aria-pressed`), JSON/CSV filter-parity export links, OpenSearch (`/opensearch.xml`) + PWA manifest/SVG icon, URL query-param sync, `AbortController` cancellation, Corpus Insights (`CorpusModal`), document inspector/deletion, local search history controls, settings (`PageRank Weight`, `Anchor Weight`, `Reranker Mode`, `Reranker Top-K`), and token-protected Crawl & Index drawer (`Compute PageRank`, `Backup Database`, `Admin Audit Log`, `forceReindex`).
 
 ---
 
@@ -80,17 +80,19 @@ cd backend && .venv/bin/python ../benchmarks/ir_eval.py
 ```
 
 Latest measured throughput results (`Python 3.14.10`, SQLite WAL + `deterministic-ngram-128` embeddings):
-- **Parse throughput**: `67.16 docs/sec` (`2.9781 s` total)
-- **Indexing throughput**: `23.33 docs/sec` (`8.5733 s` total)
-- **Embedding throughput**: `44.5 docs/sec` (`4.4941 s` total)
-- **Keyword search latency**: `p50 = 51.863 ms`, `p95 = 72.320 ms`, `p99 = 73.299 ms`
-- **Hybrid RRF search latency**: `p50 = 94.326 ms`, `p95 = 108.978 ms`, `p99 = 112.090 ms`
-- **Index footprint**: `1,536,000 bytes` (`1.465 MB`), peak Python heap `4.065 MB`
+- **Parse throughput**: `64.88 docs/sec` (`3.0824 s` total)
+- **Indexing throughput**: `19.4 docs/sec` (`10.3075 s` total)
+- **Embedding throughput**: `38.13 docs/sec` (`5.2455 s` total)
+- **Keyword search latency**: `p50 = 58.878 ms`, `p95 = 85.475 ms`, `p99 = 87.452 ms`
+- **Hybrid RRF search latency**: `p50 = 105.65 ms`, `p95 = 128.408 ms`, `p99 = 132.369 ms`
+- **Index footprint**: `1,548,288 bytes` (`1.477 MB`), peak Python heap `4.367 MB`
 
 Latest IR quality evaluation (`benchmarks/ir_eval.py`):
 - **BM25F**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8540`
 - **BM25F + PageRank**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8540`
-- **Hybrid RRF + PageRank**: `MRR = 0.9286`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8786`
+- **BM25F + PageRank + Anchor Text**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8540`
+- **Proximity Reranked**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.8540`
+- **Hybrid RRF + Reranked**: `MRR = 1.0000`, `P@3 = 0.4286`, `R@3 = 0.6667`, `NDCG@5 = 0.9221`
 
 ---
 

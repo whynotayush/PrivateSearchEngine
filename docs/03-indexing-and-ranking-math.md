@@ -46,7 +46,13 @@ $$\text{BM25}(q, d) = \sum_{i=1}^{m} \text{IDF}(q_i) \cdot \frac{\text{TF}(q_i, 
 - `query_coverage_ratio`: fraction of query terms present in the document.
 - `freshness_score`: exponential time decay $0.5^{\text{age\_days} / 180}$ using `published_at` or `crawled_at`.
 - `pagerank_score`: normalized $[0, 1]$ damped power-iteration hyperlink authority (`damping = 0.85`, uniform dangling-node redistribution) computed over `page_links` (`app/ranking/pagerank.py`).
+- `anchor_match_ratio`: fraction of query terms matched inside incoming hyperlink `PageLink.anchor_text` (excluding generic stop anchors such as `"click here"` and `"read more"`).
+- `proximity_score` & `rerank_score`: optional second-stage reranking (`app/ranking/reranker.py`) supporting `proximity` (minimum covering window via $O(T \log Q)$ k-way min-heap, `0.8 * tightness + 0.2` in-order bonus) and optional `onnx_cross_encoder`.
 - `domain_boost`: optional match when query text references non-TLD host domain labels.
+
+### Multi-Language Stemming, CJK Bigrams & IVF-Flat ANN Index
+- `stem_word(word, language)` supports `en` (Porter), `es`, `fr`, and `de` light stemmers; `TextAnalyzer` emits overlapping character bigrams for contiguous CJK runs (Han, Hiragana, Katakana, Hangul).
+- `VectorStore` builds a deterministic spherical K-Means++ `IVFFlatIndex` (`app/embeddings/ann_index.py`) when corpus vector count reaches `PSE_VECTOR_ANN_THRESHOLD` (default `512`).
 
 ### BM25F Field-Weighted Scoring, Fuzzy Spellcheck & Instant Answers
 - `BM25Scorer.score_term_bm25f()` applies field weights (`body = 1.0`, `headings = 2.0`, `title = 3.0`) with independent length normalization (`b_headings = 0.5`, `b_title = 0.35`) before saturation, while preserving analytical `score_term()` for single-field Okapi BM25 tests.

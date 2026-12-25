@@ -87,6 +87,18 @@ class DocumentIndexer:
                 seen_links.add(nlink)
                 normalized_links.append(nlink)
         links_serialized = json.dumps(normalized_links, ensure_ascii=False)
+        normalized_anchors: dict[str, str] = {}
+        allowed_link_set = set(normalized_links)
+        for raw_href, raw_anchor in page.link_anchors:
+            if not raw_anchor:
+                continue
+            try:
+                nhref = normalize_url(raw_href, base_url=page.url)
+            except ValueError:
+                continue
+            if nhref in allowed_link_set and nhref not in normalized_anchors:
+                normalized_anchors[nhref] = raw_anchor[:160]
+        anchors_serialized = json.dumps(normalized_anchors, ensure_ascii=False)
 
         if existing is None:
             doc = Document(
@@ -110,6 +122,7 @@ class DocumentIndexer:
                 is_duplicate_of_id=duplicate_of_id,
                 word_count=page.word_count,
                 outgoing_links_json=links_serialized,
+                outgoing_link_anchors_json=anchors_serialized,
                 crawled_at=now,
                 indexed_at=now,
             )
@@ -136,6 +149,7 @@ class DocumentIndexer:
             existing.is_duplicate_of_id = duplicate_of_id
             existing.word_count = page.word_count
             existing.outgoing_links_json = links_serialized
+            existing.outgoing_link_anchors_json = anchors_serialized
             existing.crawled_at = now
             existing.indexed_at = now
             doc = existing

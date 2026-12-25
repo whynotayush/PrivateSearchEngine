@@ -22,7 +22,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "Private Search Engine"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     env: str = "development"
     debug: bool = False
     log_level: str = "INFO"
@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     semantic_weight: float = Field(default=0.35, ge=0.0, le=1.0)
     freshness_weight: float = Field(default=0.10, ge=0.0, le=1.0)
     pagerank_weight: float = Field(default=0.15, ge=0.0, le=2.0)
+    anchor_weight: float = Field(default=0.25, ge=0.0, le=2.0)
+    reranker_mode: str = "none"  # none | proximity | onnx_cross_encoder
+    reranker_top_k: int = Field(default=20, ge=2, le=100)
+    vector_ann_threshold: int = Field(default=512, ge=16, le=1_000_000)
 
     # Optional Semantic Search
     embeddings_enabled: bool = False

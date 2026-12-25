@@ -19,6 +19,7 @@ class RankingWeights:
     semantic_weight: float = 0.35
     freshness_weight: float = 0.10
     pagerank_weight: float = 0.15
+    anchor_weight: float = 0.25
     title_boost_weight: float = 1.5
     headings_boost_weight: float = 0.6
     phrase_boost_weight: float = 2.0
@@ -43,6 +44,7 @@ class RankingEngine:
         domain_matched: bool,
         query_coverage_ratio: float,
         pagerank_score: float = 0.0,
+        anchor_match_ratio: float = 0.0,
     ) -> tuple[float, RankingExplanation]:
         """Compute composite keyword relevance score and transparent explanation."""
         bm25_sum = sum(d.bm25_component for d in term_details)
@@ -53,6 +55,7 @@ class RankingEngine:
             bm25_sum
             + (title_match_ratio * self.weights.title_boost_weight)
             + (headings_match_ratio * self.weights.headings_boost_weight)
+            + (anchor_match_ratio * self.weights.anchor_weight)
             + phrase_boost
             + (query_coverage_ratio * self.weights.coverage_boost_weight)
             + (freshness_score * self.weights.freshness_weight)
@@ -74,6 +77,7 @@ class RankingEngine:
             domain_boost=domain_boost,
             query_coverage_ratio=query_coverage_ratio,
             pagerank_score=pagerank_score,
+            anchor_match_ratio=anchor_match_ratio,
         )
 
         explanation = RankingExplanation(
@@ -86,6 +90,7 @@ class RankingEngine:
             semantic_similarity=None,
             title_match_ratio=round(title_match_ratio, 4),
             headings_match_ratio=round(headings_match_ratio, 4),
+            anchor_match_ratio=round(anchor_match_ratio, 4),
             exact_phrase_match=exact_phrase_match,
             freshness_score=freshness_score,
             pagerank_score=round(pagerank_score, 4),

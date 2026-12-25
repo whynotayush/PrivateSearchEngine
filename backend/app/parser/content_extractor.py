@@ -41,6 +41,24 @@ _NOISE_PATTERN = re.compile(
 )
 
 
+_GENERIC_ANCHORS = frozenset(
+    {
+        "click here",
+        "read more",
+        "learn more",
+        "here",
+        "link",
+        "more",
+        "this page",
+        "website",
+        "home",
+        "next",
+        "previous",
+        "back",
+    }
+)
+
+
 @dataclass(frozen=True, slots=True)
 class HeadingItem:
     """Extracted HTML heading with level and cleaned text."""
@@ -57,6 +75,7 @@ class ExtractedContent:
     headings: tuple[HeadingItem, ...]
     headings_text: str
     links: tuple[str, ...]
+    link_anchors: tuple[tuple[str, str], ...] = ()
 
 
 def resolve_document_base_url(soup: BeautifulSoup, fallback_base_url: str) -> str:
@@ -92,9 +111,12 @@ def _is_noise_element(tag: Tag) -> bool:
     return bool(combined and _NOISE_PATTERN.search(combined))
 
 
-def _extract_links(soup: BeautifulSoup, effective_base_url: str) -> tuple[str, ...]:
+def _extract_links(
+    soup: BeautifulSoup, effective_base_url: str
+) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     links: list[str] = []
     seen: set[str] = set()
+    anchor_map: dict[str, str] = {}
     for anchor in soup.find_all("a", href=True):
         href = anchor.get("href")
         if not isinstance(href, str):
@@ -103,10 +125,15 @@ def _extract_links(soup: BeautifulSoup, effective_base_url: str) -> tuple[str, .
         if not raw or raw.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
             continue
         resolved = urljoin(effective_base_url, raw)
-        if resolved.startswith(("http://", "https://")) and resolved not in seen:
+        if not resolved.startswith(("http://", "https://")):
+            continue
+        if resolved not in seen:
             seen.add(resolved)
             links.append(resolved)
-    return tuple(links)
+        anchor_txt = clean_inline(anchor.get_text(" ", strip=True))[:160]
+        if anchor_txt and anchor_txt.lower() not in _GENERIC_ANCHORS and resolved not in anchor_map:
+            anchor_map[resolved] = anchor_txt
+    return tuple(links), tuple(anchor_map.items())
 
 
 def _select_primary_container(soup: BeautifulSoup) -> Tag:
@@ -154,8 +181,8 @@ def _select_primary_container(soup: BeautifulSoup) -> Tag:
 def extract_content(soup: BeautifulSoup, base_url: str) -> ExtractedContent:
     """Strip boilerplate, extract primary text, headings, and outgoing links."""
     effective_base = resolve_document_base_url(soup, base_url)
-    # Extract outgoing links before stripping <header>/<nav>
-    links = _extract_links(soup, effective_base)
+    # Extract outgoing links and anchor texts before stripping <header>/<nav>
+    links, link_anchors = _extract_links(soup, effective_base)
 
     # Remove noise elements from a copy-safe traversal
     for tag in list(soup.find_all(True)):
@@ -272,4 +299,5 @@ def extract_content(soup: BeautifulSoup, base_url: str) -> ExtractedContent:
         headings=tuple(headings),
         headings_text=headings_text,
         links=links,
+        link_anchors=link_anchors,
     )

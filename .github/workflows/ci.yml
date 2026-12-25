@@ -125,6 +125,8 @@ jobs:
           test "$UNAUTH_STATUS" = "401" -o "$UNAUTH_STATUS" = "403"
           UNAUTH_METRICS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/metrics)
           test "$UNAUTH_METRICS" = "401" -o "$UNAUTH_METRICS" = "403"
+          UNAUTH_AUDIT=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/admin/audit)
+          test "$UNAUTH_AUDIT" = "401" -o "$UNAUTH_AUDIT" = "403"
 
           docker run -d --name frontend --network pse-ci \
             -p 127.0.0.1:4173:4173 \

@@ -13,6 +13,7 @@ import {
   ApiError,
   createCrawlJob,
   createDatabaseBackup,
+  fetchAuditLogs,
   fetchStats,
   getCrawlJob,
   listCrawlJobs,
@@ -22,7 +23,7 @@ import {
   stopCrawlJob,
   verifyIndex,
 } from '../services/api';
-import type { CrawlJob, IndexVerifyResponse, StatsResponse } from '../types/search';
+import type { AuditLogEntry, CrawlJob, IndexVerifyResponse, StatsResponse } from '../types/search';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
 interface AdminDrawerProps {
@@ -50,6 +51,7 @@ export function AdminDrawer({
 
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [jobs, setJobs] = useState<CrawlJob[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [selectedJob, setSelectedJob] = useState<CrawlJob | null>(null);
   const [verifyReport, setVerifyReport] = useState<IndexVerifyResponse | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -72,8 +74,12 @@ export function AdminDrawer({
       const publicStats = await fetchStats();
       setStats(publicStats);
       if (adminToken.trim()) {
-        const jobList = await listCrawlJobs(adminToken);
+        const [jobList, logs] = await Promise.all([
+          listCrawlJobs(adminToken),
+          fetchAuditLogs(adminToken, 25),
+        ]);
         setJobs(jobList);
+        setAuditLogs(logs);
       }
     } catch (err) {
       setError(
@@ -564,6 +570,23 @@ export function AdminDrawer({
                   <div key={a.id} className="truncate py-0.5">
                     [{a.status}] {a.http_status ?? '-'} {a.normalized_url}{' '}
                     {a.error_message ? `— ${a.error_message}` : ''}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-[var(--border)] p-4">
+            <h3 className="text-sm font-semibold">Admin Audit Log</h3>
+            {auditLogs.length === 0 ? (
+              <p className="text-xs text-[var(--fg-muted)]">
+                Provide admin token and click Refresh to inspect immutable mutation events.
+              </p>
+            ) : (
+              <div className="max-h-48 overflow-y-auto rounded-lg bg-[var(--surface-muted)] p-2.5 font-mono text-[11px]">
+                {auditLogs.map((entry) => (
+                  <div key={entry.id} className="truncate py-0.5">
+                    [{entry.action}] {entry.target} · {entry.actor_fingerprint} · {entry.detail}
                   </div>
                 ))}
               </div>

@@ -30,6 +30,7 @@ class ParsedPage:
     content_hash: str
     simhash: str
     word_count: int
+    link_anchors: tuple[tuple[str, str], ...] = ()
 
 
 def _build_soup(html: str) -> BeautifulSoup:
@@ -70,4 +71,5 @@ def parse_html_document(html: str, *, base_url: str) -> ParsedPage:
         content_hash=content_hash,
         simhash=simhash,
         word_count=word_count,
+        link_anchors=content.link_anchors,
     )

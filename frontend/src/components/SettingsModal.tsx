@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import { ApiError, clearServerHistory, updateSettings } from '../services/api';
-import type { ApplicationSettings, SafeSearchMode, SearchMode } from '../types/search';
+import type {
+  ApplicationSettings,
+  RerankerMode,
+  SafeSearchMode,
+  SearchMode,
+} from '../types/search';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
 interface SettingsModalProps {
@@ -37,6 +42,9 @@ export function SettingsModal({
   const [semanticWeight, setSemanticWeight] = useState(settings?.semantic_weight ?? 0.35);
   const [freshnessWeight, setFreshnessWeight] = useState(settings?.freshness_weight ?? 0.1);
   const [pagerankWeight, setPagerankWeight] = useState(settings?.pagerank_weight ?? 0.15);
+  const [anchorWeight, setAnchorWeight] = useState(settings?.anchor_weight ?? 0.25);
+  const [rerankerMode, setRerankerMode] = useState<RerankerMode>(settings?.reranker_mode ?? 'none');
+  const [rerankerTopK, setRerankerTopK] = useState(settings?.reranker_top_k ?? 20);
   const [embeddingsEnabled, setEmbeddingsEnabled] = useState(settings?.embeddings_enabled ?? false);
   const [embeddingModelName, setEmbeddingModelName] = useState(
     settings?.embedding_model_name ?? 'BAAI/bge-small-en-v1.5',
@@ -86,6 +94,9 @@ export function SettingsModal({
       setSemanticWeight(currentSettings.semantic_weight);
       setFreshnessWeight(currentSettings.freshness_weight);
       setPagerankWeight(currentSettings.pagerank_weight ?? 0.15);
+      setAnchorWeight(currentSettings.anchor_weight ?? 0.25);
+      setRerankerMode(currentSettings.reranker_mode ?? 'none');
+      setRerankerTopK(currentSettings.reranker_top_k ?? 20);
       setEmbeddingsEnabled(currentSettings.embeddings_enabled);
       setEmbeddingModelName(currentSettings.embedding_model_name);
       setSafeSearch(currentSettings.safe_search_mode);
@@ -122,6 +133,9 @@ export function SettingsModal({
           semantic_weight: semanticWeight,
           freshness_weight: freshnessWeight,
           pagerank_weight: pagerankWeight,
+          anchor_weight: anchorWeight,
+          reranker_mode: rerankerMode,
+          reranker_top_k: rerankerTopK,
           embeddings_enabled: embeddingsEnabled,
           embedding_model_name: embeddingModelName.trim() || 'BAAI/bge-small-en-v1.5',
           safe_search_mode: safeSearch,
@@ -318,6 +332,44 @@ export function SettingsModal({
                 max={2}
                 value={pagerankWeight}
                 onChange={(e) => setPagerankWeight(Number(e.target.value))}
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-[var(--fg-muted)]">Anchor Weight</span>
+              <input
+                type="number"
+                step="0.05"
+                min={0}
+                max={2}
+                value={anchorWeight}
+                onChange={(e) => setAnchorWeight(Number(e.target.value))}
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-[var(--fg-muted)]">Reranker Mode</span>
+              <select
+                value={rerankerMode}
+                onChange={(e) => setRerankerMode(e.target.value as RerankerMode)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
+              >
+                <option value="none">None</option>
+                <option value="proximity">Term Proximity</option>
+                <option value="onnx_cross_encoder">ONNX Cross-Encoder</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-[var(--fg-muted)]">Reranker Top-K</span>
+              <input
+                type="number"
+                min={2}
+                max={100}
+                value={rerankerTopK}
+                onChange={(e) => setRerankerTopK(Number(e.target.value))}
                 className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
               />
             </label>

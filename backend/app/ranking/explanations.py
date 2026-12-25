@@ -23,9 +23,12 @@ class RankingExplanation:
     rrf_score: float | None = None
     title_match_ratio: float = 0.0
     headings_match_ratio: float = 0.0
+    anchor_match_ratio: float = 0.0
     exact_phrase_match: bool = False
     freshness_score: float = 0.0
     pagerank_score: float = 0.0
+    proximity_score: float = 0.0
+    rerank_score: float | None = None
     domain_boost: float = 0.0
     query_coverage_ratio: float = 0.0
     signals_summary: tuple[str, ...] = field(default_factory=tuple)
@@ -44,6 +47,7 @@ def summarize_signals(
     domain_boost: float,
     query_coverage_ratio: float,
     pagerank_score: float = 0.0,
+    anchor_match_ratio: float = 0.0,
 ) -> tuple[str, ...]:
     """Build concise, truthful explanations strictly from observed scoring signals."""
     notes: list[str] = []
@@ -63,6 +67,10 @@ def summarize_signals(
         notes.append("Contains exact query phrase")
     if title_match_ratio > 0.0:
         notes.append(f"Matches {int(round(title_match_ratio * 100))}% of query terms in title")
+    if anchor_match_ratio > 0.0:
+        notes.append(
+            f"Matches {int(round(anchor_match_ratio * 100))}% of query terms in incoming anchors"
+        )
     if query_coverage_ratio >= 1.0:
         notes.append("Contains all query terms")
     elif query_coverage_ratio > 0.0:

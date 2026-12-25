@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Literal, cast
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from app.api.dependencies import AdminAuthDep, ContainerDep
 from app.database.models import ApplicationSettings
 from app.database.repositories import SettingsRepository
 from app.schemas.api import SettingsResponseSchema, SettingsUpdateSchema
+from app.services.audit import extract_actor_token, record_audit_event
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -27,6 +28,12 @@ def _to_schema(row: ApplicationSettings, embeddings_available: bool) -> Settings
         if safe_val in {"off", "moderate", "strict"}
         else "moderate"
     )
+    rerank_val = row.reranker_mode
+    reranker_mode: Literal["none", "proximity", "onnx_cross_encoder"] = (
+        cast(Literal["none", "proximity", "onnx_cross_encoder"], rerank_val)
+        if rerank_val in {"none", "proximity", "onnx_cross_encoder"}
+        else "none"
+    )
     return SettingsResponseSchema(
         default_search_mode=mode,
         default_page_size=row.default_page_size,
@@ -38,6 +45,9 @@ def _to_schema(row: ApplicationSettings, embeddings_available: bool) -> Settings
         semantic_weight=row.semantic_weight,
         freshness_weight=row.freshness_weight,
         pagerank_weight=row.pagerank_weight,
+        anchor_weight=row.anchor_weight,
+        reranker_mode=reranker_mode,
+        reranker_top_k=row.reranker_top_k,
         safe_search_mode=safe,
         history_retention_days=row.history_retention_days,
         embeddings_enabled=row.embeddings_enabled,
@@ -58,6 +68,7 @@ def get_application_settings(container: ContainerDep) -> SettingsResponseSchema:
 @router.put("", response_model=SettingsResponseSchema)
 def update_application_settings(
     payload: SettingsUpdateSchema,
+    request: Request,
     container: ContainerDep,
     _: AdminAuthDep,
 ) -> SettingsResponseSchema:
@@ -75,6 +86,13 @@ def update_application_settings(
         for field_name, value in updates.items():
             setattr(row, field_name, value)
         session.flush()
+        record_audit_event(
+            session,
+            action="settings_update",
+            target="application_settings",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"updated_fields={','.join(sorted(updates.keys()))}",
+        )
         next_enabled = row.embeddings_enabled
         next_model = row.embedding_model_name
         # Materialize schema before exiting session so commit succeeds prior to container reload

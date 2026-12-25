@@ -27,6 +27,7 @@ from app.indexing.tokenizer import TextAnalyzer  # noqa: E402
 from app.parser.html_parser import parse_html_document  # noqa: E402
 from app.ranking.pagerank import rebuild_link_graph_and_pagerank  # noqa: E402
 from app.ranking.ranking_engine import RankingEngine, RankingWeights  # noqa: E402
+from app.ranking.reranker import ProximityReranker  # noqa: E402
 from app.retrieval.hybrid_retriever import HybridRetriever  # noqa: E402
 from app.retrieval.keyword_retriever import KeywordRetriever, SearchFilters  # noqa: E402
 from app.retrieval.query_parser import parse_search_query  # noqa: E402
@@ -177,7 +178,7 @@ def run_ir_eval() -> dict[str, dict[str, float]]:
 
         with db.session() as session:
             for url, title, body, links in CORPUS:
-                anchors = " ".join(f'<a href="{lnk}">link</a>' for lnk in links)
+                anchors = " ".join(f'<a href="{lnk}">{title} reference</a>' for lnk in links)
                 html = (
                     f'<html lang="en"><head><title>{title}</title></head>'
                     f"<body><main><h1>{title}</h1><p>{body}</p>{anchors}</main></body></html>"
@@ -189,44 +190,81 @@ def run_ir_eval() -> dict[str, dict[str, float]]:
             kw_no_pr = KeywordRetriever(
                 inverted_index=inv,
                 analyzer=analyzer,
-                ranking_engine=RankingEngine(RankingWeights(pagerank_weight=0.0)),
+                ranking_engine=RankingEngine(
+                    RankingWeights(pagerank_weight=0.0, anchor_weight=0.0)
+                ),
             )
             kw_with_pr = KeywordRetriever(
                 inverted_index=inv,
                 analyzer=analyzer,
-                ranking_engine=RankingEngine(RankingWeights(pagerank_weight=0.25)),
+                ranking_engine=RankingEngine(
+                    RankingWeights(pagerank_weight=0.25, anchor_weight=0.0)
+                ),
             )
+            kw_with_anchor = KeywordRetriever(
+                inverted_index=inv,
+                analyzer=analyzer,
+                ranking_engine=RankingEngine(
+                    RankingWeights(pagerank_weight=0.25, anchor_weight=0.35)
+                ),
+            )
+            prox_reranker = ProximityReranker(inv)
             hybrid = HybridRetriever(
-                keyword_retriever=kw_with_pr,
+                keyword_retriever=kw_with_anchor,
                 semantic_retriever=SemanticRetriever(
                     model_manager=mm,
                     vector_store=store,
-                    ranking_engine=RankingEngine(RankingWeights(pagerank_weight=0.25)),
+                    ranking_engine=RankingEngine(
+                        RankingWeights(pagerank_weight=0.25, anchor_weight=0.35)
+                    ),
                 ),
                 model_manager=mm,
-                ranking_engine=RankingEngine(RankingWeights(pagerank_weight=0.25)),
+                ranking_engine=RankingEngine(
+                    RankingWeights(pagerank_weight=0.25, anchor_weight=0.35)
+                ),
             )
 
             eval_bm25f: list[tuple[list[str], dict[str, int]]] = []
             eval_bm25f_pr: list[tuple[list[str], dict[str, int]]] = []
+            eval_bm25f_anchor: list[tuple[list[str], dict[str, int]]] = []
+            eval_prox: list[tuple[list[str], dict[str, int]]] = []
             eval_hybrid: list[tuple[list[str], dict[str, int]]] = []
 
             for query_text, grades in QRELS:
                 parsed = parse_search_query(query_text, analyzer)
                 h1 = kw_no_pr.retrieve(session, parsed, SearchFilters())
                 h2 = kw_with_pr.retrieve(session, parsed, SearchFilters())
-                h3, _ = hybrid.retrieve(
+                h3 = kw_with_anchor.retrieve(session, parsed, SearchFilters())
+                h4 = prox_reranker.rerank(
+                    session,
+                    query_text=query_text,
+                    ordered_query_terms=list(parsed.all_positive_terms),
+                    candidates=h3,
+                    top_k=10,
+                )
+                h5, _ = hybrid.retrieve(
                     session, parsed_query=parsed, filters=SearchFilters(), mode="hybrid"
+                )
+                h5 = prox_reranker.rerank(
+                    session,
+                    query_text=query_text,
+                    ordered_query_terms=list(parsed.all_positive_terms),
+                    candidates=h5,
+                    top_k=10,
                 )
                 eval_bm25f.append(([c.document.url for c in h1], grades))
                 eval_bm25f_pr.append(([c.document.url for c in h2], grades))
-                eval_hybrid.append(([c.document.url for c in h3], grades))
+                eval_bm25f_anchor.append(([c.document.url for c in h3], grades))
+                eval_prox.append(([c.document.url for c in h4], grades))
+                eval_hybrid.append(([c.document.url for c in h5], grades))
 
         db.dispose()
         return {
             "bm25f": _evaluate_rankings(eval_bm25f),
             "bm25f_plus_pagerank": _evaluate_rankings(eval_bm25f_pr),
-            "hybrid_rrf_plus_pagerank": _evaluate_rankings(eval_hybrid),
+            "bm25f_pagerank_anchor": _evaluate_rankings(eval_bm25f_anchor),
+            "proximity_reranked": _evaluate_rankings(eval_prox),
+            "hybrid_rrf_reranked": _evaluate_rankings(eval_hybrid),
         }
 
 

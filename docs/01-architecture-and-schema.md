@@ -115,10 +115,11 @@ erDiagram
 - `crawl_jobs`: Seed URLs, crawl bounds (`max_depth`, `max_pages`), allow/block domain filters, progress counters, and `stop_requested`.
 - `crawl_attempts`: Per-URL fetch audit trail (`status`, `http_status`, `content_type`, `content_length`, `redirect_url`, `error_message`, `duration_ms`).
 - `documents`: Canonical extracted page record with `normalized_url` uniqueness, metadata, `etag`/`last_modified` conditional crawl validators, `outgoing_links_json`, `pagerank_score`, `content_hash`, 16-hex `simhash`, self-referential `is_duplicate_of_id` (with earliest-duplicate promotion when deleting a canonical document), and field token counts (`token_count`, `title_token_count`, `headings_token_count`).
-- `page_links`: Directed canonical hyperlink graph (`source_doc_id`, `target_doc_id` with FK cascades and `ix_page_links_target_doc_id`, added in Alembic migration `0002_v02_crawl_and_links`).
+- `page_links`: Directed canonical hyperlink graph (`source_doc_id`, `target_doc_id`, `anchor_text` with FK cascades and `ix_page_links_target_doc_id`, expanded in Alembic migration `0003_v03_anchor_rerank_audit`).
+- `admin_audit_logs`: Append-only audit trail for mutating administrative actions storing one-way `sha256:` actor fingerprints (never raw tokens).
 - `vocabulary_terms` & `postings`: Relational storage for the custom positional inverted index storing raw word positions (preserving stopword gaps for exact phrase matching).
 - `documents_fts`: SQLite `FTS5` virtual table (`unicode61 remove_diacritics 2`) kept synchronized with canonical `documents` alongside `documents_fts_vocab`.
 - `document_embeddings`: L2-normalized `float32` BLOB vectors keyed with `model_name`, `model_version`, `dimensions`, and `content_hash`.
 - `index_metadata`: Persisted corpus metrics (`total_documents`, `avg_doc_length`, `total_tokens`, `vocabulary_size`, `embedding_model`, `last_rebuild_at`).
 - `search_queries` & `search_history`: Local query metrics and user-clearable history with configurable retention (`history_retention_days`).
-- `application_settings`: Singleton (`id = 1`) search/ranking hyperparameters (including `pagerank_weight`) and privacy settings.
+- `application_settings`: Singleton (`id = 1`) search/ranking hyperparameters (including `pagerank_weight`, `anchor_weight`, `reranker_mode`, `reranker_top_k`) and privacy settings.

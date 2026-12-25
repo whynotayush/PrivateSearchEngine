@@ -85,6 +85,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             or path.startswith(f"{self.api_prefix}/embeddings")
             or path.startswith(f"{self.api_prefix}/ranking")
             or path.startswith(f"{self.api_prefix}/metrics")
+            or path.startswith(f"{self.api_prefix}/admin")
         ):
             return True
         if path == f"{self.api_prefix}/settings" and method in {"PUT", "PATCH"}:

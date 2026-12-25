@@ -19,6 +19,7 @@ from app.indexing.index_manager import IndexManager
 from app.indexing.inverted_index import CustomInvertedIndex
 from app.indexing.tokenizer import TextAnalyzer
 from app.ranking.ranking_engine import RankingEngine, RankingWeights
+from app.ranking.reranker import OnnxCrossEncoderReranker, ProximityReranker, RerankerBackend
 from app.retrieval.hybrid_retriever import HybridRetriever
 from app.retrieval.keyword_retriever import KeywordRetriever
 from app.retrieval.semantic_retriever import SemanticRetriever
@@ -47,7 +48,7 @@ class AppContainer:
             enable_stemming=self.settings.enable_stemming,
             remove_stopwords=True,
         )
-        self.vector_store = VectorStore()
+        self.vector_store = VectorStore(ann_threshold=self.settings.vector_ann_threshold)
         self.inverted_index = CustomInvertedIndex(self.analyzer)
         self.fts_index = SQLiteFTS5Index()
         self.document_indexer = DocumentIndexer(
@@ -80,6 +81,7 @@ class AppContainer:
                 semantic_weight=app_settings.semantic_weight,
                 freshness_weight=app_settings.freshness_weight,
                 pagerank_weight=app_settings.pagerank_weight,
+                anchor_weight=app_settings.anchor_weight,
             )
             self.refresh_embedding_settings(
                 embeddings_enabled=app_settings.embeddings_enabled,
@@ -106,6 +108,7 @@ class AppContainer:
         semantic_weight: float,
         freshness_weight: float,
         pagerank_weight: float = 0.15,
+        anchor_weight: float = 0.25,
     ) -> RankingEngine:
         weights = RankingWeights(
             bm25_k1=bm25_k1,
@@ -115,8 +118,18 @@ class AppContainer:
             semantic_weight=semantic_weight,
             freshness_weight=freshness_weight,
             pagerank_weight=pagerank_weight,
+            anchor_weight=anchor_weight,
         )
         return RankingEngine(weights)
+
+    def build_reranker(self, mode: str) -> RerankerBackend | None:
+        """Instantiate the requested second-stage reranker backend."""
+        normalized = mode.lower().strip()
+        if normalized == "proximity":
+            return ProximityReranker(self.inverted_index)
+        if normalized == "onnx_cross_encoder":
+            return OnnxCrossEncoderReranker(self.settings.embedding_cache_dir / "cross-encoder")
+        return None
 
     def refresh_embedding_settings(
         self, *, embeddings_enabled: bool, embedding_model_name: str
@@ -154,6 +167,7 @@ class AppContainer:
                     semantic_weight=app_settings.semantic_weight,
                     freshness_weight=app_settings.freshness_weight,
                     pagerank_weight=app_settings.pagerank_weight,
+                    anchor_weight=app_settings.anchor_weight,
                 )
         else:
             ranking_engine = self.sync_runtime_settings(
@@ -164,6 +178,7 @@ class AppContainer:
                 semantic_weight=app_settings.semantic_weight,
                 freshness_weight=app_settings.freshness_weight,
                 pagerank_weight=app_settings.pagerank_weight,
+                anchor_weight=app_settings.anchor_weight,
             )
 
         kw_retriever = KeywordRetriever(

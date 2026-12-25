@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from app.api.dependencies import AdminAuthDep, ContainerDep, CrawlServiceDep
 from app.database.models import CrawlAttempt, CrawlJob
@@ -13,6 +13,7 @@ from app.database.repositories import CrawlJobRepository
 from app.schemas.api import CrawlAttemptSchema, CrawlJobCreateSchema, CrawlJobResponseSchema
 from app.security.network_safety import UnsafeTargetError, validate_url_target
 from app.security.validation import validate_domain_filter
+from app.services.audit import extract_actor_token, record_audit_event
 
 router = APIRouter(prefix="/crawl/jobs", tags=["crawler"])
 
@@ -60,6 +61,7 @@ def _serialize_job(
 @router.post("", response_model=CrawlJobResponseSchema, status_code=status.HTTP_201_CREATED)
 async def create_crawl_job(
     payload: CrawlJobCreateSchema,
+    request: Request,
     container: ContainerDep,
     crawl_service: CrawlServiceDep,
     _: AdminAuthDep,
@@ -114,6 +116,13 @@ async def create_crawl_job(
             blocked_domains=validated_blocked,
         )
         job_id = job.id
+        record_audit_event(
+            session,
+            action="crawl_start",
+            target=f"crawl_job:{job_id}",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"seeds={len(payload.seed_urls)},max_pages={payload.max_pages}",
+        )
 
     if payload.run_immediately:
         async with container.crawl_semaphore:
@@ -172,6 +181,7 @@ def get_crawl_job(
 @router.post("/{job_id}/stop", response_model=CrawlJobResponseSchema)
 def stop_crawl_job(
     job_id: int,
+    request: Request,
     container: ContainerDep,
     _: AdminAuthDep,
 ) -> CrawlJobResponseSchema:
@@ -184,4 +194,11 @@ def stop_crawl_job(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Crawl job {job_id} not found.",
             )
+        record_audit_event(
+            session,
+            action="crawl_stop",
+            target=f"crawl_job:{job_id}",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"status={job.status}",
+        )
         return _serialize_job(job)

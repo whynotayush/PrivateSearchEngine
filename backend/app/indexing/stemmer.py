@@ -183,3 +183,117 @@ def porter_stem(word: str) -> str:
         w = w[:-1]
 
     return w
+
+
+def _light_spanish_stem(word: str) -> str:
+    w = word.lower().strip()
+    if len(w) <= 3:
+        return w
+    for suffix in (
+        "amientos",
+        "imientos",
+        "amiento",
+        "imiento",
+        "aciones",
+        "uciones",
+        "adores",
+        "adoras",
+        "acion",
+        "ucion",
+        "mente",
+        "idades",
+        "idad",
+        "ando",
+        "iendo",
+        "aron",
+        "ieron",
+        "aban",
+        "ian",
+        "as",
+        "es",
+        "os",
+    ):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+            return w[: -len(suffix)]
+    if w.endswith(("a", "e", "o", "s")) and len(w) >= 5:
+        return w[:-1]
+    return w
+
+
+def _light_french_stem(word: str) -> str:
+    w = word.lower().strip()
+    if len(w) <= 3:
+        return w
+    for suffix in (
+        "ements",
+        "ations",
+        "itions",
+        "ateurs",
+        "atrices",
+        "ement",
+        "ation",
+        "ition",
+        "ateur",
+        "atrice",
+        "euses",
+        "euse",
+        "ments",
+        "ment",
+        "aient",
+        "ions",
+        "ons",
+        "ant",
+        "ees",
+        "es",
+    ):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+            return w[: -len(suffix)]
+    if w.endswith(("e", "s", "x")) and len(w) >= 5:
+        return w[:-1]
+    return w
+
+
+def _light_german_stem(word: str) -> str:
+    w = word.lower().strip()
+    if len(w) <= 3:
+        return w
+    for suffix in (
+        "ungen",
+        "heiten",
+        "keiten",
+        "schaften",
+        "schaft",
+        "ung",
+        "heit",
+        "keit",
+        "lich",
+        "isch",
+        "sten",
+        "ern",
+        "end",
+        "en",
+        "er",
+        "es",
+    ):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+            return w[: -len(suffix)]
+    if w.endswith(("e", "n", "s", "t")) and len(w) >= 5:
+        return w[:-1]
+    return w
+
+
+SUPPORTED_STEM_LANGUAGES = frozenset({"en", "es", "fr", "de"})
+
+
+def stem_word(word: str, language: str | None = "en") -> str:
+    """Dispatch word stemming by ISO language prefix (en, es, fr, de; fallback raw lowercase)."""
+    lang = (language or "en").split("-", 1)[0].split("_", 1)[0].lower()
+    if lang == "en":
+        return porter_stem(word)
+    if lang == "es":
+        return _light_spanish_stem(word)
+    if lang == "fr":
+        return _light_french_stem(word)
+    if lang == "de":
+        return _light_german_stem(word)
+    return word.lower().strip()

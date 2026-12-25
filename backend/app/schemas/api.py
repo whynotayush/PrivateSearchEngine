@@ -47,9 +47,12 @@ class RankingExplanationSchema(BaseModel):
     rrf_score: float | None = None
     title_match_ratio: float
     headings_match_ratio: float
+    anchor_match_ratio: float = 0.0
     exact_phrase_match: bool
     freshness_score: float
     pagerank_score: float = 0.0
+    proximity_score: float = 0.0
+    rerank_score: float | None = None
     domain_boost: float
     query_coverage_ratio: float
     signals_summary: list[str]
@@ -103,6 +106,7 @@ class SearchResponseSchema(BaseModel):
     duration_ms: float
     did_you_mean: str | None = None
     instant_answer: InstantAnswerSchema | None = None
+    related_queries: list[str] = Field(default_factory=list)
     facets: SearchFacetsSchema = Field(default_factory=SearchFacetsSchema)
     results: list[SearchResultItemSchema]
 
@@ -189,6 +193,9 @@ class SettingsResponseSchema(BaseModel):
     semantic_weight: float
     freshness_weight: float
     pagerank_weight: float = 0.15
+    anchor_weight: float = 0.25
+    reranker_mode: Literal["none", "proximity", "onnx_cross_encoder"] = "none"
+    reranker_top_k: int = 20
     safe_search_mode: Literal["off", "moderate", "strict"]
     history_retention_days: int
     embeddings_enabled: bool
@@ -207,6 +214,9 @@ class SettingsUpdateSchema(BaseModel):
     semantic_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     freshness_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     pagerank_weight: float | None = Field(default=None, ge=0.0, le=2.0)
+    anchor_weight: float | None = Field(default=None, ge=0.0, le=2.0)
+    reranker_mode: Literal["none", "proximity", "onnx_cross_encoder"] | None = None
+    reranker_top_k: int | None = Field(default=None, ge=2, le=100)
     safe_search_mode: Literal["off", "moderate", "strict"] | None = None
     history_retention_days: int | None = Field(default=None, ge=0, le=3650)
     embeddings_enabled: bool | None = None
@@ -307,4 +317,14 @@ class BackupResponseSchema(BaseModel):
     filename: str
     size_bytes: int
     sha256: str
+    created_at: datetime
+
+
+class AuditLogEntrySchema(BaseModel):
+    id: int
+    action: str
+    target: str
+    actor_fingerprint: str
+    status: str
+    detail: str
     created_at: datetime

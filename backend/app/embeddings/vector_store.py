@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.database.models import DocumentEmbedding
 from app.database.repositories import IndexMetadataRepository
+from app.embeddings.ann_index import IVFFlatIndex
 from app.embeddings.model_manager import l2_normalize_vector
 
 
@@ -26,20 +27,23 @@ class VectorMatch:
 class VectorStore:
     """SQLite-backed vector store with in-memory normalized matrix cache for cosine search."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, ann_threshold: int = 512) -> None:
         self._lock = Lock()
+        self.ann_threshold = ann_threshold
         self._cache_signature: tuple[str, str, int, int, str | None, int] | None = None
         self._cached_doc_ids: list[int] = []
         self._cached_id_to_row: dict[int, int] = {}
         self._cached_matrix: NDArray[np.float32] | None = None
+        self._cached_ann: IVFFlatIndex | None = None
 
     def invalidate_cache(self) -> None:
-        """Clear cached normalized embedding matrix."""
+        """Clear cached normalized embedding matrix and ANN index."""
         with self._lock:
             self._cache_signature = None
             self._cached_doc_ids = []
             self._cached_id_to_row = {}
             self._cached_matrix = None
+            self._cached_ann = None
 
     def _get_or_load_matrix(
         self,
@@ -92,11 +96,16 @@ class VectorStore:
         norms = np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), np.float32(1e-12))
         normed_matrix = (vectors / norms).astype(np.float32)
 
+        ann_idx: IVFFlatIndex | None = None
+        if len(doc_ids) >= self.ann_threshold:
+            ann_idx = IVFFlatIndex.build(doc_ids, normed_matrix)
+
         with self._lock:
             self._cache_signature = signature
             self._cached_doc_ids = doc_ids
             self._cached_id_to_row = id_to_row
             self._cached_matrix = normed_matrix
+            self._cached_ann = ann_idx
 
         return doc_ids, id_to_row, normed_matrix
 
@@ -123,6 +132,20 @@ class VectorStore:
         )
         if normed_matrix is None or not doc_ids:
             return []
+
+        with self._lock:
+            ann_idx = self._cached_ann
+
+        if ann_idx is not None:
+            ann_hits = ann_idx.search(
+                q_norm,
+                top_k=top_k,
+                candidate_doc_ids=candidate_doc_ids,
+                min_similarity=min_similarity,
+            )
+            return [
+                VectorMatch(document_id=m.document_id, similarity=m.similarity) for m in ann_hits
+            ]
 
         if candidate_doc_ids is not None:
             if not candidate_doc_ids:

@@ -16,6 +16,7 @@ from app.parser.html_parser import parse_html_document
 from app.ranking.pagerank import rebuild_link_graph_and_pagerank
 from app.retrieval.instant_answers import compute_instant_answer
 from app.retrieval.keyword_retriever import RetrievedCandidate, SearchFilters
+from app.retrieval.query_expansion import extract_related_terms
 from app.retrieval.query_parser import parse_search_query
 from app.retrieval.snippets import build_highlighted_segments, build_highlighted_snippet
 from app.retrieval.spellcheck import suggest_did_you_mean
@@ -98,6 +99,16 @@ class SearchService:
                 mode=requested_mode,
             )
 
+            reranker = self.container.build_reranker(app_settings.reranker_mode)
+            if reranker is not None and sort == "relevance" and len(candidates) > 1:
+                candidates = reranker.rerank(
+                    session,
+                    query_text=parsed.raw_query,
+                    ordered_query_terms=list(parsed.all_positive_terms),
+                    candidates=candidates,
+                    top_k=app_settings.reranker_top_k,
+                )
+
             if sort == "date":
                 candidates.sort(
                     key=lambda c: (_sort_timestamp(c), c.score),
@@ -121,6 +132,19 @@ class SearchService:
                 suggest_did_you_mean(session, parsed.raw_query)
                 if total_results == 0 and parsed.raw_query
                 else None
+            )
+            related_queries = (
+                extract_related_terms(
+                    docs_text=[
+                        f"{c.document.title} {c.document.headings_text}".strip()
+                        for c in candidates[:12]
+                    ],
+                    query_terms=set(parsed.all_positive_terms),
+                    analyzer=self.container.analyzer,
+                    limit=5,
+                )
+                if total_results > 0 and page == 1
+                else []
             )
             total_pages = (
                 max(1, math.ceil(total_results / resolved_page_size)) if total_results else 0
@@ -180,9 +204,12 @@ class SearchService:
                         rrf_score=exp.rrf_score,
                         title_match_ratio=exp.title_match_ratio,
                         headings_match_ratio=exp.headings_match_ratio,
+                        anchor_match_ratio=exp.anchor_match_ratio,
                         exact_phrase_match=exp.exact_phrase_match,
                         freshness_score=exp.freshness_score,
                         pagerank_score=exp.pagerank_score,
+                        proximity_score=exp.proximity_score,
+                        rerank_score=exp.rerank_score,
                         domain_boost=exp.domain_boost,
                         query_coverage_ratio=exp.query_coverage_ratio,
                         signals_summary=list(exp.signals_summary),
@@ -261,6 +288,7 @@ class SearchService:
             duration_ms=duration_ms,
             did_you_mean=did_you_mean,
             instant_answer=instant_answer,
+            related_queries=related_queries,
             facets=facets,
             results=results,
         )

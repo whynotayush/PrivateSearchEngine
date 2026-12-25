@@ -98,7 +98,12 @@ def rebuild_link_graph_and_pagerank(
     """Rebuild page_links from stored outgoing_links_json and update Document.pagerank_score."""
     rows = list(
         session.execute(
-            select(Document.id, Document.normalized_url, Document.outgoing_links_json)
+            select(
+                Document.id,
+                Document.normalized_url,
+                Document.outgoing_links_json,
+                Document.outgoing_link_anchors_json,
+            )
             .where(Document.is_duplicate_of_id.is_(None))
             .order_by(Document.id.asc())
         )
@@ -107,13 +112,20 @@ def rebuild_link_graph_and_pagerank(
     url_to_id = {str(r[1]): int(r[0]) for r in rows}
 
     edges: list[tuple[int, int]] = []
+    edge_anchors: dict[tuple[int, int], str] = {}
     seen_pairs: set[tuple[int, int]] = set()
-    for doc_id_raw, base_url, links_json in rows:
+    for doc_id_raw, base_url, links_json, anchors_json in rows:
         src_id = int(doc_id_raw)
         try:
             raw_links = json.loads(links_json or "[]")
         except (TypeError, json.JSONDecodeError):
             raw_links = []
+        try:
+            raw_anchors = json.loads(anchors_json or "{}")
+        except (TypeError, json.JSONDecodeError):
+            raw_anchors = {}
+        if not isinstance(raw_anchors, dict):
+            raw_anchors = {}
         if not isinstance(raw_links, list):
             continue
         for raw_link in raw_links:
@@ -130,10 +142,22 @@ def rebuild_link_graph_and_pagerank(
             if pair not in seen_pairs:
                 seen_pairs.add(pair)
                 edges.append(pair)
+                anchor_val = raw_anchors.get(norm_target) or raw_anchors.get(raw_link) or ""
+                if isinstance(anchor_val, str) and anchor_val.strip():
+                    edge_anchors[pair] = anchor_val.strip()[:160]
 
     session.execute(delete(PageLink))
     if edges:
-        session.add_all([PageLink(source_doc_id=src, target_doc_id=dst) for src, dst in edges])
+        session.add_all(
+            [
+                PageLink(
+                    source_doc_id=src,
+                    target_doc_id=dst,
+                    anchor_text=edge_anchors.get((src, dst), ""),
+                )
+                for src, dst in edges
+            ]
+        )
 
     scores, iterations, converged, max_raw = compute_pagerank_scores(
         doc_ids,

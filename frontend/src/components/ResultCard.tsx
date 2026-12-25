@@ -9,6 +9,7 @@ interface ResultCardProps {
   onInspectDocument: (documentId: number) => void;
   canDelete?: boolean;
   onDeleteDocument?: (documentId: number) => void;
+  focused?: boolean;
 }
 
 export function ResultCard({
@@ -16,13 +17,21 @@ export function ResultCard({
   onInspectDocument,
   canDelete = false,
   onDeleteDocument,
+  focused = false,
 }: ResultCardProps) {
   const [explainOpen, setExplainOpen] = useState(false);
   const safeHref = isSafeHttpUrl(result.url) ? result.url : '#';
   const exp = result.explanation;
 
   return (
-    <article className="min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 transition-colors hover:border-[var(--accent)]/40">
+    <article
+      data-focused={focused ? 'true' : undefined}
+      className={`min-w-0 rounded-2xl border bg-[var(--surface)] p-5 transition-colors ${
+        focused
+          ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/40'
+          : 'border-[var(--border)] hover:border-[var(--accent)]/40'
+      }`}
+    >
       <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-[var(--fg-muted)]">
         <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[var(--fg)]">
           <Globe className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
@@ -128,6 +137,15 @@ export function ResultCard({
             <span>Freshness: {exp.freshness_score.toFixed(2)}</span>
             {(exp.pagerank_score ?? 0) > 0 && (
               <span>PageRank: {(exp.pagerank_score ?? 0).toFixed(3)}</span>
+            )}
+            {(exp.anchor_match_ratio ?? 0) > 0 && (
+              <span>Anchor: {Math.round((exp.anchor_match_ratio ?? 0) * 100)}%</span>
+            )}
+            {(exp.proximity_score ?? 0) > 0 && (
+              <span>Proximity: {(exp.proximity_score ?? 0).toFixed(3)}</span>
+            )}
+            {exp.rerank_score !== null && exp.rerank_score !== undefined && (
+              <span>Rerank: {exp.rerank_score.toFixed(3)}</span>
             )}
           </div>
 

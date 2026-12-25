@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, time
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
-from app.database.models import Document, Domain
+from app.database.models import Document, Domain, PageLink
 from app.indexing.inverted_index import CustomInvertedIndex, PostingRecord
 from app.indexing.tokenizer import TextAnalyzer
 from app.ranking.bm25 import BM25Scorer, TermScoreDetail
@@ -336,6 +336,15 @@ class KeywordRetriever:
         )
 
         now_utc = datetime.now(UTC)
+        incoming_anchors_by_doc: dict[int, list[str]] = defaultdict(list)
+        if docs_by_id:
+            for target_id, anchor_txt in session.execute(
+                select(PageLink.target_doc_id, PageLink.anchor_text).where(
+                    PageLink.target_doc_id.in_(list(docs_by_id.keys())),
+                    PageLink.anchor_text != "",
+                )
+            ):
+                incoming_anchors_by_doc[int(target_id)].append(str(anchor_txt))
         results: list[RetrievedCandidate] = []
 
         for doc_id, (doc, domain_host) in docs_by_id.items():
@@ -451,6 +460,17 @@ class KeywordRetriever:
             title_ratio = min(1.0, title_hits / denom)
             headings_ratio = min(1.0, headings_hits / denom)
             coverage_ratio = min(1.0, matched_base_units / denom)
+            anchor_ratio = 0.0
+            anchor_texts = incoming_anchors_by_doc.get(doc_id)
+            if anchor_texts:
+                anchor_terms = set(self.analyzer.tokenize(" ".join(anchor_texts)))
+                anchor_hits = sum(1 for t in parsed_query.all_positive_terms if t in anchor_terms)
+                anchor_hits += sum(
+                    1
+                    for p in parsed_query.prefix_terms
+                    if _prefix_match_terms(anchor_terms, p, self.analyzer)
+                )
+                anchor_ratio = min(1.0, anchor_hits / denom)
             freshness = compute_freshness_score(doc.published_at, doc.crawled_at, now=now_utc)
             domain_matched = _domain_labels_match_query(
                 domain_host,
@@ -466,6 +486,7 @@ class KeywordRetriever:
                 domain_matched=domain_matched,
                 query_coverage_ratio=coverage_ratio,
                 pagerank_score=float(doc.pagerank_score or 0.0),
+                anchor_match_ratio=anchor_ratio,
             )
 
             results.append(

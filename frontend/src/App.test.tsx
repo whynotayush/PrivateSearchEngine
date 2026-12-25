@@ -92,6 +92,7 @@ describe('App search workflow', () => {
               value: '32',
               detail: 'Evaluated locally via safe AST arithmetic',
             },
+            related_queries: ['pagerank', 'bm25f'],
             facets: {
               domains: [
                 { value: 'ir.example.org', count: 1 },
@@ -178,6 +179,11 @@ describe('App search workflow', () => {
     expect(screen.getByText(/zero external calls/i)).toBeInTheDocument();
     const domFacetBtn = screen.getByRole('button', { name: 'ir.example.org (1)' });
     expect(domFacetBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: '+ pagerank' })).toBeInTheDocument();
+
+    // Keyboard navigation: 'j' highlights first result card
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(document.querySelector('[data-focused="true"]')).not.toBeNull();
 
     const whyButton = screen.getByRole('button', { name: /why ranked/i });
     fireEvent.click(whyButton);
@@ -192,6 +198,8 @@ describe('App search workflow', () => {
     fireEvent.click(screen.getByLabelText('Open search settings'));
     expect(screen.getByText('Search & Privacy Settings')).toBeInTheDocument();
     expect(screen.getByLabelText('Keyword Weight')).toBeInTheDocument();
+    expect(screen.getByLabelText('Anchor Weight')).toBeInTheDocument();
+    expect(screen.getByLabelText('Reranker Mode')).toBeInTheDocument();
     expect(screen.getByLabelText('Semantic Weight')).toBeInTheDocument();
     expect(screen.getByLabelText('Max Page Size')).toBeInTheDocument();
     expect(screen.getByLabelText('Embedding Model Name')).toBeInTheDocument();
@@ -370,6 +378,7 @@ describe('App search workflow', () => {
     expect(screen.getByText(/force recompute all cached embedding vectors/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /compute pagerank/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /backup database/i })).toBeInTheDocument();
+    expect(screen.getByText('Admin Audit Log')).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Close operations drawer'));
 
     // Run search, inspect doc modal, and click page 2

@@ -1,5 +1,6 @@
 import type {
   ApplicationSettings,
+  AuditLogEntry,
   BackupResponse,
   CrawlJob,
   DocumentDetail,
@@ -219,6 +220,10 @@ export async function createDatabaseBackup(adminToken: string): Promise<BackupRe
     method: 'POST',
     adminToken,
   });
+}
+
+export async function fetchAuditLogs(adminToken: string, limit = 30): Promise<AuditLogEntry[]> {
+  return requestJson<AuditLogEntry[]>(`/admin/audit?limit=${limit}`, { adminToken });
 }
 
 export function buildExportUrl(params: {

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from app.api.dependencies import AdminAuthDep, ContainerDep
 from app.database.repositories import DocumentRepository
 from app.schemas.api import DocumentDetailSchema, DocumentHeadingSchema
+from app.services.audit import extract_actor_token, record_audit_event
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -55,12 +56,20 @@ def get_document(document_id: int, container: ContainerDep) -> DocumentDetailSch
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_document(
     document_id: int,
+    request: Request,
     container: ContainerDep,
     _: AdminAuthDep,
 ) -> None:
     """Delete a document from storage, custom inverted index, and SQLite FTS5 (admin only)."""
     with container.db.session() as session:
         deleted = container.index_manager.delete_document(session, document_id)
+        if deleted:
+            record_audit_event(
+                session,
+                action="document_delete",
+                target=f"document:{document_id}",
+                actor_token=extract_actor_token(request.headers),
+            )
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

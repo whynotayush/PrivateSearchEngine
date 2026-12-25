@@ -48,6 +48,7 @@ def merge_with_rrf(
         sem_sim = sem_exp.semantic_similarity if sem_exp else None
         title_ratio = kw_exp.title_match_ratio if kw_exp else 0.0
         headings_ratio = kw_exp.headings_match_ratio if kw_exp else 0.0
+        anchor_ratio = kw_exp.anchor_match_ratio if kw_exp else 0.0
         exact_phrase = kw_exp.exact_phrase_match if kw_exp else False
         domain_boost = kw_exp.domain_boost if kw_exp else 0.0
         coverage_ratio = kw_exp.query_coverage_ratio if kw_exp else 0.0
@@ -65,6 +66,7 @@ def merge_with_rrf(
             domain_boost=domain_boost,
             query_coverage_ratio=coverage_ratio,
             pagerank_score=pagerank,
+            anchor_match_ratio=anchor_ratio,
         )
 
         explanation = RankingExplanation(
@@ -80,6 +82,7 @@ def merge_with_rrf(
             rrf_score=rrf_score,
             title_match_ratio=title_ratio,
             headings_match_ratio=headings_ratio,
+            anchor_match_ratio=anchor_ratio,
             exact_phrase_match=exact_phrase,
             freshness_score=freshness,
             pagerank_score=round(pagerank, 4),
