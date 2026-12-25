@@ -2,8 +2,76 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+
+_META_ROBOTS_TAG_RE = re.compile(
+    r"<meta\b([^>]+)>",
+    re.IGNORECASE,
+)
+_ATTR_RE = re.compile(
+    r"""\b(name|content)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""",
+    re.IGNORECASE,
+)
+
+
+def parse_robots_directives(raw_values: list[str], user_agent: str) -> tuple[bool, bool]:
+    """Parse X-Robots-Tag or meta-robots directives into (noindex, nofollow).
+
+    Supports optional bot-prefix scoping (e.g. ``privatesearchbot: noindex``),
+    comma-separated directives, ``none`` (= noindex, nofollow), and ``all``.
+    """
+    bot_token = _extract_product_token(user_agent)
+    noindex = False
+    nofollow = False
+    for raw in raw_values:
+        # Handle multiple header/tag values safely.
+        segments = [seg.strip() for seg in raw.split(",") if seg.strip()]
+        scoped_bot: str | None = None
+        for seg in segments:
+            token = seg
+            if ":" in seg:
+                prefix, _, rest = seg.partition(":")
+                scoped_bot = _extract_product_token(prefix)
+                token = rest.strip()
+            if scoped_bot is not None and scoped_bot not in {bot_token, "*"}:
+                continue
+            directive = token.lower()
+            if directive == "noindex":
+                noindex = True
+            elif directive == "nofollow":
+                nofollow = True
+            elif directive == "none":
+                noindex = True
+                nofollow = True
+            elif directive == "index":
+                noindex = False
+            elif directive == "follow":
+                nofollow = False
+    return noindex, nofollow
+
+
+def extract_meta_robots_directives(html: str, user_agent: str) -> tuple[bool, bool]:
+    """Scan HTML head meta tags for robots/bot-specific noindex and nofollow directives."""
+    bot_token = _extract_product_token(user_agent)
+    raw_contents: list[str] = []
+    # Only scan the initial document window to stay fast on large pages.
+    head_end = html.lower().find("</head>")
+    window = html[: head_end + 7] if head_end != -1 else html[:32_768]
+    for match in _META_ROBOTS_TAG_RE.finditer(window):
+        attrs: dict[str, str] = {}
+        for attr_match in _ATTR_RE.finditer(match.group(1)):
+            key = attr_match.group(1).lower()
+            val = attr_match.group(2) or attr_match.group(3) or attr_match.group(4) or ""
+            attrs[key] = val.strip()
+        name = attrs.get("name", "").lower()
+        content = attrs.get("content", "")
+        if content and name in {"robots", bot_token}:
+            raw_contents.append(content)
+    if not raw_contents:
+        return False, False
+    return parse_robots_directives(raw_contents, user_agent)
 
 
 def _matches_robots_pattern(pattern: str, path: str) -> bool:

@@ -84,3 +84,68 @@ class BM25Scorer:
             idf=round(idf, 6),
             bm25_component=round(component, 6),
         )
+
+    def score_term_bm25f(
+        self,
+        *,
+        term: str,
+        tf: int,
+        df: int,
+        doc_length: int,
+        avg_doc_length: float,
+        total_documents: int,
+        title_tf: int = 0,
+        headings_tf: int = 0,
+        title_length: int = 0,
+        avg_title_length: float = 0.0,
+        headings_length: int = 0,
+        avg_headings_length: float = 0.0,
+        body_weight: float = 1.0,
+        headings_weight: float = 2.0,
+        title_weight: float = 3.0,
+        b_headings: float = 0.5,
+        b_title: float = 0.35,
+    ) -> TermScoreDetail:
+        """Compute BM25F field-weighted pseudo-TF saturation (Robertson & Zaragoza 2009)."""
+        idf = self.compute_idf(total_documents, df)
+        if (tf <= 0 and title_tf <= 0 and headings_tf <= 0) or idf <= 0.0:
+            return TermScoreDetail(
+                term=term,
+                term_frequency=tf,
+                title_frequency=title_tf,
+                headings_frequency=headings_tf,
+                document_frequency=df,
+                idf=round(idf, 6),
+                bm25_component=0.0,
+            )
+
+        pseudo_tf = 0.0
+        if tf > 0:
+            safe_avgdl = avg_doc_length if avg_doc_length > 0.0 else max(1.0, float(doc_length))
+            norm_body = 1.0 - self.b + self.b * (float(doc_length) / safe_avgdl)
+            pseudo_tf += body_weight * (float(tf) / max(1e-9, norm_body))
+        if headings_tf > 0:
+            safe_avgh = (
+                avg_headings_length
+                if avg_headings_length > 0.0
+                else max(1.0, float(headings_length))
+            )
+            norm_h = 1.0 - b_headings + b_headings * (float(headings_length) / safe_avgh)
+            pseudo_tf += headings_weight * (float(headings_tf) / max(1e-9, norm_h))
+        if title_tf > 0:
+            safe_avgt = (
+                avg_title_length if avg_title_length > 0.0 else max(1.0, float(title_length))
+            )
+            norm_t = 1.0 - b_title + b_title * (float(title_length) / safe_avgt)
+            pseudo_tf += title_weight * (float(title_tf) / max(1e-9, norm_t))
+
+        component = idf * ((pseudo_tf * (self.k1 + 1.0)) / (pseudo_tf + max(1e-9, self.k1)))
+        return TermScoreDetail(
+            term=term,
+            term_frequency=tf,
+            title_frequency=title_tf,
+            headings_frequency=headings_tf,
+            document_frequency=df,
+            idf=round(idf, 6),
+            bm25_component=round(component, 6),
+        )

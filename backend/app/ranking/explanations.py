@@ -25,6 +25,7 @@ class RankingExplanation:
     headings_match_ratio: float = 0.0
     exact_phrase_match: bool = False
     freshness_score: float = 0.0
+    pagerank_score: float = 0.0
     domain_boost: float = 0.0
     query_coverage_ratio: float = 0.0
     signals_summary: tuple[str, ...] = field(default_factory=tuple)
@@ -42,6 +43,7 @@ def summarize_signals(
     freshness_score: float,
     domain_boost: float,
     query_coverage_ratio: float,
+    pagerank_score: float = 0.0,
 ) -> tuple[str, ...]:
     """Build concise, truthful explanations strictly from observed scoring signals."""
     notes: list[str] = []
@@ -67,6 +69,8 @@ def summarize_signals(
         notes.append(f"Covers {int(round(query_coverage_ratio * 100))}% of query terms")
     if freshness_score >= 0.5:
         notes.append(f"Recent document freshness factor {freshness_score:.2f}")
+    if pagerank_score > 0.0:
+        notes.append(f"PageRank link authority {pagerank_score:.3f}")
     if domain_boost > 0.0:
         notes.append(f"Domain query match boost +{domain_boost:.2f}")
     return tuple(notes)

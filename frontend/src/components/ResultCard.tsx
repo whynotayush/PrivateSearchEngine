@@ -126,6 +126,9 @@ export function ResultCard({
             )}
             {exp.rrf_score !== null && <span>RRF: {exp.rrf_score.toFixed(6)}</span>}
             <span>Freshness: {exp.freshness_score.toFixed(2)}</span>
+            {(exp.pagerank_score ?? 0) > 0 && (
+              <span>PageRank: {(exp.pagerank_score ?? 0).toFixed(3)}</span>
+            )}
           </div>
 
           {exp.signals_summary.length > 0 && (

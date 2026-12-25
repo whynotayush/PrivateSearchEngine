@@ -140,6 +140,8 @@ class Document(Base):
         DateTime(timezone=True), nullable=True, index=True
     )
     http_status: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
+    etag: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_modified: Mapped[str | None] = mapped_column(String(255), nullable=True)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     simhash: Mapped[str] = mapped_column(String(16), nullable=False, default="0000000000000000")
     is_duplicate_of_id: Mapped[int | None] = mapped_column(
@@ -149,6 +151,8 @@ class Document(Base):
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     title_token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     headings_token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pagerank_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    outgoing_links_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     crawled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -163,6 +167,20 @@ class Document(Base):
     )
     embedding: Mapped[DocumentEmbedding | None] = relationship(
         back_populates="document", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class PageLink(Base):
+    """Directed hyperlink graph edge used to compute damped PageRank authority."""
+
+    __tablename__ = "page_links"
+    __table_args__ = (Index("ix_page_links_target_doc_id", "target_doc_id"),)
+
+    source_doc_id: Mapped[int] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    target_doc_id: Mapped[int] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
     )
 
 
@@ -286,6 +304,7 @@ class ApplicationSettings(Base):
     keyword_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.65)
     semantic_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.35)
     freshness_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.10)
+    pagerank_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.15)
     safe_search_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="moderate")
     history_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     embeddings_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

@@ -22,7 +22,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "Private Search Engine"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     env: str = "development"
     debug: bool = False
     log_level: str = "INFO"
@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     keyword_weight: float = Field(default=0.65, ge=0.0, le=1.0)
     semantic_weight: float = Field(default=0.35, ge=0.0, le=1.0)
     freshness_weight: float = Field(default=0.10, ge=0.0, le=1.0)
+    pagerank_weight: float = Field(default=0.15, ge=0.0, le=2.0)
 
     # Optional Semantic Search
     embeddings_enabled: bool = False

@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from app.database.models import Document, Domain
@@ -289,6 +289,14 @@ class KeywordRetriever:
         stats = self.inverted_index.get_corpus_stats(session)
         if stats.total_documents == 0:
             return []
+        field_avgs = session.execute(
+            select(
+                func.coalesce(func.avg(Document.title_token_count), 0.0),
+                func.coalesce(func.avg(Document.headings_token_count), 0.0),
+            ).where(Document.is_duplicate_of_id.is_(None))
+        ).one()
+        avg_title_len = float(field_avgs[0] or 0.0)
+        avg_headings_len = float(field_avgs[1] or 0.0)
 
         # Map doc_id -> {term -> PostingRecord}
         doc_postings: dict[int, dict[str, PostingRecord]] = defaultdict(dict)
@@ -403,7 +411,7 @@ class KeywordRetriever:
                 posting = term_map.get(term)
                 if posting is None:
                     continue
-                detail = self.bm25.score_term(
+                detail = self.bm25.score_term_bm25f(
                     term=term,
                     tf=posting.term_frequency,
                     df=posting.document_frequency,
@@ -412,6 +420,10 @@ class KeywordRetriever:
                     total_documents=stats.total_documents,
                     title_tf=posting.title_frequency,
                     headings_tf=posting.headings_frequency,
+                    title_length=doc.title_token_count,
+                    avg_title_length=avg_title_len,
+                    headings_length=doc.headings_token_count,
+                    avg_headings_length=avg_headings_len,
                 )
                 term_details.append(detail)
 
@@ -453,6 +465,7 @@ class KeywordRetriever:
                 freshness_score=freshness,
                 domain_matched=domain_matched,
                 query_coverage_ratio=coverage_ratio,
+                pagerank_score=float(doc.pagerank_score or 0.0),
             )
 
             results.append(

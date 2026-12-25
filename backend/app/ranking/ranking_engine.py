@@ -18,6 +18,7 @@ class RankingWeights:
     keyword_weight: float = 0.65
     semantic_weight: float = 0.35
     freshness_weight: float = 0.10
+    pagerank_weight: float = 0.15
     title_boost_weight: float = 1.5
     headings_boost_weight: float = 0.6
     phrase_boost_weight: float = 2.0
@@ -41,6 +42,7 @@ class RankingEngine:
         freshness_score: float,
         domain_matched: bool,
         query_coverage_ratio: float,
+        pagerank_score: float = 0.0,
     ) -> tuple[float, RankingExplanation]:
         """Compute composite keyword relevance score and transparent explanation."""
         bm25_sum = sum(d.bm25_component for d in term_details)
@@ -54,6 +56,7 @@ class RankingEngine:
             + phrase_boost
             + (query_coverage_ratio * self.weights.coverage_boost_weight)
             + (freshness_score * self.weights.freshness_weight)
+            + (pagerank_score * self.weights.pagerank_weight)
             + domain_boost
         )
         rounded_final = round(final_score, 6)
@@ -70,6 +73,7 @@ class RankingEngine:
             freshness_score=freshness_score,
             domain_boost=domain_boost,
             query_coverage_ratio=query_coverage_ratio,
+            pagerank_score=pagerank_score,
         )
 
         explanation = RankingExplanation(
@@ -84,6 +88,7 @@ class RankingEngine:
             headings_match_ratio=round(headings_match_ratio, 4),
             exact_phrase_match=exact_phrase_match,
             freshness_score=freshness_score,
+            pagerank_score=round(pagerank_score, 4),
             domain_boost=domain_boost,
             query_coverage_ratio=round(query_coverage_ratio, 4),
             signals_summary=summary,
@@ -96,6 +101,7 @@ class RankingEngine:
         keyword_rank: int | None,
         semantic_rank: int | None,
         freshness_score: float = 0.0,
+        pagerank_score: float = 0.0,
     ) -> float:
         """Compute weighted Reciprocal Rank Fusion score without mixing raw scales."""
         k = self.weights.rrf_k
@@ -104,6 +110,7 @@ class RankingEngine:
             total += self.weights.keyword_weight * (1.0 / (k + keyword_rank))
         if semantic_rank is not None:
             total += self.weights.semantic_weight * (1.0 / (k + semantic_rank))
-        # Small tie-breaking freshness contribution scaled to RRF order of magnitude
+        # Small tie-breaking freshness & authority contributions scaled to RRF order of magnitude
         total += (self.weights.freshness_weight * 0.01) * freshness_score
+        total += (self.weights.pagerank_weight * 0.005) * pagerank_score
         return round(total, 8)

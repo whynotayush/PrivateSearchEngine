@@ -23,6 +23,7 @@ from app.retrieval.hybrid_retriever import HybridRetriever
 from app.retrieval.keyword_retriever import KeywordRetriever
 from app.retrieval.semantic_retriever import SemanticRetriever
 from app.security.network_safety import DNSResolver
+from app.services.metrics import MetricsRegistry
 
 
 class AppContainer:
@@ -65,6 +66,7 @@ class AppContainer:
 
         self.crawler_transport = crawler_transport
         self.crawler_resolver = crawler_resolver
+        self.metrics = MetricsRegistry()
         self.active_crawl_tasks: set[asyncio.Task[None]] = set()
         self.crawl_semaphore = asyncio.Semaphore(2)
 
@@ -77,6 +79,7 @@ class AppContainer:
                 keyword_weight=app_settings.keyword_weight,
                 semantic_weight=app_settings.semantic_weight,
                 freshness_weight=app_settings.freshness_weight,
+                pagerank_weight=app_settings.pagerank_weight,
             )
             self.refresh_embedding_settings(
                 embeddings_enabled=app_settings.embeddings_enabled,
@@ -102,6 +105,7 @@ class AppContainer:
         keyword_weight: float,
         semantic_weight: float,
         freshness_weight: float,
+        pagerank_weight: float = 0.15,
     ) -> RankingEngine:
         weights = RankingWeights(
             bm25_k1=bm25_k1,
@@ -110,6 +114,7 @@ class AppContainer:
             keyword_weight=keyword_weight,
             semantic_weight=semantic_weight,
             freshness_weight=freshness_weight,
+            pagerank_weight=pagerank_weight,
         )
         return RankingEngine(weights)
 
@@ -148,6 +153,7 @@ class AppContainer:
                     keyword_weight=app_settings.keyword_weight,
                     semantic_weight=app_settings.semantic_weight,
                     freshness_weight=app_settings.freshness_weight,
+                    pagerank_weight=app_settings.pagerank_weight,
                 )
         else:
             ranking_engine = self.sync_runtime_settings(
@@ -157,6 +163,7 @@ class AppContainer:
                 keyword_weight=app_settings.keyword_weight,
                 semantic_weight=app_settings.semantic_weight,
                 freshness_weight=app_settings.freshness_weight,
+                pagerank_weight=app_settings.pagerank_weight,
             )
 
         kw_retriever = KeywordRetriever(

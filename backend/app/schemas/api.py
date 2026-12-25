@@ -49,6 +49,7 @@ class RankingExplanationSchema(BaseModel):
     headings_match_ratio: float
     exact_phrase_match: bool
     freshness_score: float
+    pagerank_score: float = 0.0
     domain_boost: float
     query_coverage_ratio: float
     signals_summary: list[str]
@@ -73,6 +74,23 @@ class SearchResultItemSchema(BaseModel):
     explanation: RankingExplanationSchema | None = None
 
 
+class FacetBucketSchema(BaseModel):
+    value: str
+    count: int
+
+
+class SearchFacetsSchema(BaseModel):
+    domains: list[FacetBucketSchema] = Field(default_factory=list)
+    languages: list[FacetBucketSchema] = Field(default_factory=list)
+
+
+class InstantAnswerSchema(BaseModel):
+    kind: str
+    expression: str
+    value: str
+    detail: str
+
+
 class SearchResponseSchema(BaseModel):
     query: str
     normalized_query: str
@@ -83,6 +101,9 @@ class SearchResponseSchema(BaseModel):
     page_size: int
     total_pages: int
     duration_ms: float
+    did_you_mean: str | None = None
+    instant_answer: InstantAnswerSchema | None = None
+    facets: SearchFacetsSchema = Field(default_factory=SearchFacetsSchema)
     results: list[SearchResultItemSchema]
 
 
@@ -167,6 +188,7 @@ class SettingsResponseSchema(BaseModel):
     keyword_weight: float
     semantic_weight: float
     freshness_weight: float
+    pagerank_weight: float = 0.15
     safe_search_mode: Literal["off", "moderate", "strict"]
     history_retention_days: int
     embeddings_enabled: bool
@@ -184,6 +206,7 @@ class SettingsUpdateSchema(BaseModel):
     keyword_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     semantic_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     freshness_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    pagerank_weight: float | None = Field(default=None, ge=0.0, le=2.0)
     safe_search_mode: Literal["off", "moderate", "strict"] | None = None
     history_retention_days: int | None = Field(default=None, ge=0, le=3650)
     embeddings_enabled: bool | None = None
@@ -270,3 +293,18 @@ class ReindexEmbeddingsResponseSchema(BaseModel):
     total_vectors: int
     model_name: str
     model_version: str
+
+
+class PageRankResponseSchema(BaseModel):
+    documents: int
+    edges: int
+    iterations: int
+    converged: bool
+    max_raw_score: float
+
+
+class BackupResponseSchema(BaseModel):
+    filename: str
+    size_bytes: int
+    sha256: str
+    created_at: datetime

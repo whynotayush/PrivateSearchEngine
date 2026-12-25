@@ -41,6 +41,8 @@ class DocumentIndexer:
         *,
         http_status: int = 200,
         domain_id: int | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
     ) -> Document:
         """Persist or update a parsed webpage and index it if non-duplicate."""
         doc_repo = DocumentRepository(session)
@@ -74,6 +76,17 @@ class DocumentIndexer:
         headings_serialized = json.dumps(
             [{"level": h.level, "text": h.text} for h in page.headings], ensure_ascii=False
         )
+        normalized_links: list[str] = []
+        seen_links: set[str] = set()
+        for raw_link in page.links[:200]:
+            try:
+                nlink = normalize_url(raw_link, base_url=page.url)
+            except ValueError:
+                continue
+            if nlink not in seen_links:
+                seen_links.add(nlink)
+                normalized_links.append(nlink)
+        links_serialized = json.dumps(normalized_links, ensure_ascii=False)
 
         if existing is None:
             doc = Document(
@@ -90,10 +103,13 @@ class DocumentIndexer:
                 author=page.author,
                 published_at=page.published_at,
                 http_status=http_status,
+                etag=etag,
+                last_modified=last_modified,
                 content_hash=page.content_hash,
                 simhash=page.simhash,
                 is_duplicate_of_id=duplicate_of_id,
                 word_count=page.word_count,
+                outgoing_links_json=links_serialized,
                 crawled_at=now,
                 indexed_at=now,
             )
@@ -113,10 +129,13 @@ class DocumentIndexer:
             existing.author = page.author
             existing.published_at = page.published_at
             existing.http_status = http_status
+            existing.etag = etag
+            existing.last_modified = last_modified
             existing.content_hash = page.content_hash
             existing.simhash = page.simhash
             existing.is_duplicate_of_id = duplicate_of_id
             existing.word_count = page.word_count
+            existing.outgoing_links_json = links_serialized
             existing.crawled_at = now
             existing.indexed_at = now
             doc = existing

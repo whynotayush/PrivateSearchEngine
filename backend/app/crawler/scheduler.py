@@ -13,12 +13,12 @@ import httpx
 
 from app.crawler.fetcher import FetchError, FetchResult, SafeHttpFetcher
 from app.crawler.policies import CrawlPolicy, is_domain_permitted
-from app.crawler.robots import RobotsPolicy, parse_robots_txt
+from app.crawler.robots import RobotsPolicy, extract_meta_robots_directives, parse_robots_txt
 from app.crawler.sitemap import parse_sitemap_xml
 from app.crawler.url_frontier import UrlFrontier
 from app.crawler.url_normalizer import extract_host, normalize_url
 from app.database.models import CrawlAttempt
-from app.database.repositories import CrawlJobRepository, DomainRepository
+from app.database.repositories import CrawlJobRepository, DocumentRepository, DomainRepository
 from app.database.session import DatabaseManager
 from app.security.network_safety import DNSResolver, UnsafeTargetError, validate_url_target
 
@@ -356,19 +356,87 @@ class CrawlerEngine:
                         )
                     return
 
-                if origin_key not in sitemaps_checked and robots_policy.sitemaps:
+                if origin_key not in sitemaps_checked and self.policy.max_depth >= 1:
                     sitemaps_checked.add(origin_key)
+                    candidate_sitemaps = list(robots_policy.sitemaps)
+                    if not candidate_sitemaps:
+                        default_port = _normalize_port(scheme, port)
+                        formatted_host = (
+                            f"[{item_host}]"
+                            if ":" in item_host and not item_host.startswith("[")
+                            else item_host
+                        )
+                        is_default = (scheme == "http" and default_port == 80) or (
+                            scheme == "https" and default_port == 443
+                        )
+                        netloc = (
+                            formatted_host if is_default else f"{formatted_host}:{default_port}"
+                        )
+                        candidate_sitemaps = [f"{scheme}://{netloc}/sitemap.xml"]
                     discovered_count += await self._discover_from_sitemaps(
                         fetcher=fetcher,
                         frontier=frontier,
-                        sitemap_urls=robots_policy.sitemaps,
+                        sitemap_urls=candidate_sitemaps,
                         origin_host=item_host,
                         origin_robots=robots_policy,
                         delay_seconds=domain_delay,
                     )
 
-                result = await fetcher.fetch_html(item_norm)
+                existing_etag: str | None = None
+                existing_last_mod: str | None = None
+                existing_links: list[str] = []
+                with self.db.session() as session:
+                    existing_doc = DocumentRepository(session).get_by_normalized_url(item_norm)
+                    if existing_doc is not None:
+                        existing_etag = existing_doc.etag
+                        existing_last_mod = existing_doc.last_modified
+                        try:
+                            parsed_links = json.loads(existing_doc.outgoing_links_json or "[]")
+                            if isinstance(parsed_links, list):
+                                existing_links = [
+                                    str(link) for link in parsed_links if isinstance(link, str)
+                                ]
+                        except (TypeError, json.JSONDecodeError):
+                            existing_links = []
+
+                result = await fetcher.fetch_html(
+                    item_norm,
+                    if_none_match=existing_etag,
+                    if_modified_since=existing_last_mod,
+                )
                 crawled_count += 1
+
+                if result.not_modified:
+                    with self.db.session() as session:
+                        doc_row = DocumentRepository(session).get_by_normalized_url(item_norm)
+                        if doc_row is not None:
+                            doc_row.crawled_at = datetime.now(UTC)
+                        CrawlJobRepository(session).add_attempt(
+                            CrawlAttempt(
+                                crawl_job_id=job_id,
+                                domain_id=domain_id,
+                                url=item_url,
+                                normalized_url=result.normalized_final_url,
+                                depth=item_depth,
+                                status="not_modified",
+                                http_status=304,
+                                duration_ms=result.duration_ms,
+                            )
+                        )
+                    if item_depth < self.policy.max_depth:
+                        for link in existing_links:
+                            if frontier.seen_count >= link_enqueue_cap:
+                                break
+                            try:
+                                norm_link = normalize_url(link, base_url=result.final_url)
+                                link_host = extract_host(norm_link)
+                                if is_domain_permitted(link_host, self.policy) and frontier.enqueue(
+                                    link, norm_link, depth=item_depth + 1
+                                ):
+                                    discovered_count += 1
+                            except ValueError:
+                                continue
+                    return
                 final_parts = urlsplit(result.normalized_final_url)
                 final_host = extract_host(result.normalized_final_url)
                 final_domain_id = domain_id
@@ -434,10 +502,47 @@ class CrawlerEngine:
                 if redirect_already_seen:
                     return
 
+                meta_noindex, meta_nofollow = extract_meta_robots_directives(
+                    result.html, self.user_agent
+                )
+                page_noindex = result.x_robots_noindex or meta_noindex
+                page_nofollow = result.x_robots_nofollow or meta_nofollow
+                if self.policy.respect_robots and page_noindex:
+                    with self.db.session() as session:
+                        existing_attempt = session.get(CrawlAttempt, attempt_id)
+                        if existing_attempt is not None:
+                            existing_attempt.status = "skipped_noindex"
+                            existing_attempt.error_message = (
+                                "Skipped due to X-Robots-Tag or meta robots noindex directive"
+                            )
+                    if item_depth < self.policy.max_depth and not page_nofollow:
+                        from app.parser.html_parser import parse_html_document
+
+                        parsed_links = await asyncio.to_thread(
+                            lambda: list(
+                                parse_html_document(result.html, base_url=result.final_url).links
+                            )
+                        )
+                        for link in parsed_links:
+                            if frontier.seen_count >= link_enqueue_cap:
+                                break
+                            try:
+                                norm_link = normalize_url(link, base_url=result.final_url)
+                                link_host = extract_host(norm_link)
+                                if is_domain_permitted(link_host, self.policy) and frontier.enqueue(
+                                    link, norm_link, depth=item_depth + 1
+                                ):
+                                    discovered_count += 1
+                            except ValueError:
+                                continue
+                    return
+
                 discovered_links = await on_page_fetched(result, final_domain_id)
                 indexed_count += 1
 
-                if item_depth < self.policy.max_depth:
+                if item_depth < self.policy.max_depth and not (
+                    self.policy.respect_robots and page_nofollow
+                ):
                     for link in discovered_links:
                         if frontier.seen_count >= link_enqueue_cap:
                             break

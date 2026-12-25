@@ -37,6 +37,7 @@ def _to_schema(row: ApplicationSettings, embeddings_available: bool) -> Settings
         keyword_weight=row.keyword_weight,
         semantic_weight=row.semantic_weight,
         freshness_weight=row.freshness_weight,
+        pagerank_weight=row.pagerank_weight,
         safe_search_mode=safe,
         history_retention_days=row.history_retention_days,
         embeddings_enabled=row.embeddings_enabled,

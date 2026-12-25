@@ -36,10 +36,12 @@ def merge_with_rrf(
         freshness = (
             kw_exp.freshness_score if kw_exp else (sem_exp.freshness_score if sem_exp else 0.0)
         )
+        pagerank = float(base.document.pagerank_score or 0.0)
         rrf_score = ranking_engine.compute_rrf_score(
             keyword_rank=kw_rank,
             semantic_rank=sem_rank,
             freshness_score=freshness,
+            pagerank_score=pagerank,
         )
 
         bm25_score = kw_exp.bm25_score if kw_exp else 0.0
@@ -62,6 +64,7 @@ def merge_with_rrf(
             freshness_score=freshness,
             domain_boost=domain_boost,
             query_coverage_ratio=coverage_ratio,
+            pagerank_score=pagerank,
         )
 
         explanation = RankingExplanation(
@@ -79,6 +82,7 @@ def merge_with_rrf(
             headings_match_ratio=headings_ratio,
             exact_phrase_match=exact_phrase,
             freshness_score=freshness,
+            pagerank_score=round(pagerank, 4),
             domain_boost=domain_boost,
             query_coverage_ratio=coverage_ratio,
             signals_summary=summary,

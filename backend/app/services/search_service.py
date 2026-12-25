@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections import Counter
 from datetime import UTC, date, datetime
 
 from sqlalchemy import select
@@ -12,11 +13,17 @@ from sqlalchemy import select
 from app.database.models import Document
 from app.database.repositories import HistoryRepository, SettingsRepository
 from app.parser.html_parser import parse_html_document
+from app.ranking.pagerank import rebuild_link_graph_and_pagerank
+from app.retrieval.instant_answers import compute_instant_answer
 from app.retrieval.keyword_retriever import RetrievedCandidate, SearchFilters
 from app.retrieval.query_parser import parse_search_query
 from app.retrieval.snippets import build_highlighted_segments, build_highlighted_snippet
+from app.retrieval.spellcheck import suggest_did_you_mean
 from app.schemas.api import (
+    FacetBucketSchema,
+    InstantAnswerSchema,
     RankingExplanationSchema,
+    SearchFacetsSchema,
     SearchResponseSchema,
     SearchResultItemSchema,
     SnippetSegmentSchema,
@@ -98,6 +105,23 @@ class SearchService:
                 )
 
             total_results = len(candidates)
+            domain_counts = Counter(c.domain_host for c in candidates if c.domain_host)
+            lang_counts = Counter(c.document.language for c in candidates if c.document.language)
+            facets = SearchFacetsSchema(
+                domains=[
+                    FacetBucketSchema(value=dom, count=cnt)
+                    for dom, cnt in sorted(domain_counts.items(), key=lambda x: (-x[1], x[0]))[:10]
+                ],
+                languages=[
+                    FacetBucketSchema(value=lang, count=cnt)
+                    for lang, cnt in sorted(lang_counts.items(), key=lambda x: (-x[1], x[0]))[:10]
+                ],
+            )
+            did_you_mean = (
+                suggest_did_you_mean(session, parsed.raw_query)
+                if total_results == 0 and parsed.raw_query
+                else None
+            )
             total_pages = (
                 max(1, math.ceil(total_results / resolved_page_size)) if total_results else 0
             )
@@ -158,6 +182,7 @@ class SearchService:
                         headings_match_ratio=exp.headings_match_ratio,
                         exact_phrase_match=exp.exact_phrase_match,
                         freshness_score=exp.freshness_score,
+                        pagerank_score=exp.pagerank_score,
                         domain_boost=exp.domain_boost,
                         query_coverage_ratio=exp.query_coverage_ratio,
                         signals_summary=list(exp.signals_summary),
@@ -193,6 +218,18 @@ class SearchService:
                 )
 
             duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            self.container.metrics.record_search(effective_mode, duration_ms)
+            raw_instant = compute_instant_answer(parsed.raw_query) if page == 1 else None
+            instant_answer = (
+                InstantAnswerSchema(
+                    kind=raw_instant.kind,
+                    expression=raw_instant.expression,
+                    value=raw_instant.value,
+                    detail=raw_instant.detail,
+                )
+                if raw_instant is not None
+                else None
+            )
 
             if parsed.raw_query:
                 HistoryRepository(session).record_search(
@@ -222,6 +259,9 @@ class SearchService:
             page_size=resolved_page_size,
             total_pages=total_pages,
             duration_ms=duration_ms,
+            did_you_mean=did_you_mean,
+            instant_answer=instant_answer,
+            facets=facets,
             results=results,
         )
 
@@ -331,6 +371,8 @@ class CrawlService:
                     parsed,
                     http_status=fetch_result.status_code,
                     domain_id=domain_id,
+                    etag=fetch_result.etag,
+                    last_modified=fetch_result.last_modified,
                 )
                 emb_status = self.container.model_manager.status()
                 if emb_status.enabled and emb_status.available:
@@ -345,3 +387,9 @@ class CrawlService:
             return await asyncio.to_thread(_ingest_sync, fetch_result, domain_id)
 
         await engine.run_job(job_id, _on_page_fetched)
+
+        def _refresh_pagerank_sync() -> None:
+            with self.container.db.session() as session:
+                rebuild_link_graph_and_pagerank(session)
+
+        await asyncio.to_thread(_refresh_pagerank_sync)

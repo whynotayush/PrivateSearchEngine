@@ -32,6 +32,7 @@ export interface RankingExplanation {
   headings_match_ratio: number;
   exact_phrase_match: boolean;
   freshness_score: number;
+  pagerank_score?: number;
   domain_boost: number;
   query_coverage_ratio: number;
   signals_summary: string[];
@@ -56,6 +57,23 @@ export interface SearchResultItem {
   explanation: RankingExplanation | null;
 }
 
+export interface FacetBucket {
+  value: string;
+  count: number;
+}
+
+export interface SearchFacets {
+  domains: FacetBucket[];
+  languages: FacetBucket[];
+}
+
+export interface InstantAnswer {
+  kind: string;
+  expression: string;
+  value: string;
+  detail: string;
+}
+
 export interface SearchResponse {
   query: string;
   normalized_query: string;
@@ -66,6 +84,9 @@ export interface SearchResponse {
   page_size: number;
   total_pages: number;
   duration_ms: number;
+  did_you_mean?: string | null;
+  instant_answer?: InstantAnswer | null;
+  facets?: SearchFacets;
   results: SearchResultItem[];
 }
 
@@ -138,6 +159,7 @@ export interface ApplicationSettings {
   keyword_weight: number;
   semantic_weight: number;
   freshness_weight: number;
+  pagerank_weight?: number;
   safe_search_mode: SafeSearchMode;
   history_retention_days: number;
   embeddings_enabled: boolean;
@@ -198,6 +220,21 @@ export interface IndexVerifyResponse {
   postings_count: number;
   fts5_documents: number;
   issues: string[];
+}
+
+export interface PageRankResponse {
+  documents: number;
+  edges: number;
+  iterations: number;
+  converged: boolean;
+  max_raw_score: number;
+}
+
+export interface BackupResponse {
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: string;
 }
 
 export interface SearchQueryParams {

@@ -45,7 +45,13 @@ $$\text{BM25}(q, d) = \sum_{i=1}^{m} \text{IDF}(q_i) \cdot \frac{\text{TF}(q_i, 
 - `exact_phrase_match`: boolean bonus when positional intersection verifies exact consecutive phrases.
 - `query_coverage_ratio`: fraction of query terms present in the document.
 - `freshness_score`: exponential time decay $0.5^{\text{age\_days} / 180}$ using `published_at` or `crawled_at`.
+- `pagerank_score`: normalized $[0, 1]$ damped power-iteration hyperlink authority (`damping = 0.85`, uniform dangling-node redistribution) computed over `page_links` (`app/ranking/pagerank.py`).
 - `domain_boost`: optional match when query text references non-TLD host domain labels.
+
+### BM25F Field-Weighted Scoring, Fuzzy Spellcheck & Instant Answers
+- `BM25Scorer.score_term_bm25f()` applies field weights (`body = 1.0`, `headings = 2.0`, `title = 3.0`) with independent length normalization (`b_headings = 0.5`, `b_title = 0.35`) before saturation, while preserving analytical `score_term()` for single-field Okapi BM25 tests.
+- On zero-hit queries, `app/retrieval/spellcheck.py` computes Optimal String Alignment Damerau-Levenshtein distance against unstemmed `documents_fts_vocab` (falling back to `vocabulary_terms`) to emit `"did_you_mean"` suggestions.
+- On page 1, `app/retrieval/instant_answers.py` evaluates math expressions (pure-Python safe AST, zero `eval()`), unit conversions, and number-base conversions strictly locally with zero outbound network requests.
 
 ### Boolean Query Precedence (`app/retrieval/query_parser.py`)
 
@@ -67,7 +73,7 @@ Queries parse into a recursive-descent boolean AST with precedence `OR < AND < i
 
 Raw BM25 scores (unbounded positive floats) and cosine similarities ($[-1, 1]$) live on incompatible scales. Rather than adding unnormalized raw scores, hybrid retrieval uses **Reciprocal Rank Fusion (RRF)**:
 
-$$\text{RRF}(d) = w_{\text{kw}} \cdot \frac{1}{k_{\text{rrf}} + r_{\text{kw}}(d)} + w_{\text{sem}} \cdot \frac{1}{k_{\text{rrf}} + r_{\text{sem}}(d)} + (0.01 \cdot w_{\text{fresh}} \cdot \text{freshness}(d))$$
+$$\text{RRF}(d) = w_{\text{kw}} \cdot \frac{1}{k_{\text{rrf}} + r_{\text{kw}}(d)} + w_{\text{sem}} \cdot \frac{1}{k_{\text{rrf}} + r_{\text{sem}}(d)} + (0.01 \cdot w_{\text{fresh}} \cdot \text{freshness}(d)) + (0.005 \cdot w_{\text{pr}} \cdot \text{pagerank}(d))$$
 
 where $r_{\text{kw}}(d)$ and $r_{\text{sem}}(d)$ are the 1-based ranks of document $d$ in keyword and semantic result lists (omitting terms where a retriever did not match document $d$), $k_{\text{rrf}} = 60$ by default, and $w_{\text{kw}}, w_{\text{sem}}$ are configurable weights.
 

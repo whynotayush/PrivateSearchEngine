@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from xml.sax.saxutils import escape as xml_escape
 
 import httpx
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -92,6 +93,23 @@ def create_app(
         )
 
     app.include_router(api_router, prefix=resolved_settings.api_prefix)
+
+    @app.get("/opensearch.xml", include_in_schema=True)
+    def opensearch_descriptor(request: Request) -> Response:
+        origin = xml_escape(str(request.base_url).rstrip("/"))
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">'
+            "<ShortName>Private Search</ShortName>"
+            "<Description>Independent privacy-first web search engine</Description>"
+            "<InputEncoding>UTF-8</InputEncoding>"
+            f'<Url type="text/html" method="get" template="{origin}/?q={{searchTerms}}"/>'
+            f'<Url type="application/x-suggestions+json" method="get" '
+            f'template="{origin}{resolved_settings.api_prefix}/suggest?q={{searchTerms}}"/>'
+            "</OpenSearchDescription>"
+        )
+        return Response(content=xml, media_type="application/opensearchdescription+xml")
+
     return app
 
 

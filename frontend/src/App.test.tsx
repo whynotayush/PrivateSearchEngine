@@ -86,6 +86,19 @@ describe('App search workflow', () => {
             page_size: 10,
             total_pages: 1,
             duration_ms: 2.35,
+            instant_answer: {
+              kind: 'calculator',
+              expression: '2 + 3 * 10',
+              value: '32',
+              detail: 'Evaluated locally via safe AST arithmetic',
+            },
+            facets: {
+              domains: [
+                { value: 'ir.example.org', count: 1 },
+                { value: 'docs.example.org', count: 1 },
+              ],
+              languages: [{ value: 'en', count: 1 }],
+            },
             results: [
               {
                 document_id: 42,
@@ -161,6 +174,10 @@ describe('App search workflow', () => {
       expect(screen.getByText(/1 result\(s\) in 2\.35 ms/)).toBeInTheDocument();
     });
     expect(screen.getByText('ir.example.org')).toBeInTheDocument();
+    expect(screen.getByText('32')).toBeInTheDocument();
+    expect(screen.getByText(/zero external calls/i)).toBeInTheDocument();
+    const domFacetBtn = screen.getByRole('button', { name: 'ir.example.org (1)' });
+    expect(domFacetBtn).toHaveAttribute('aria-pressed', 'false');
 
     const whyButton = screen.getByRole('button', { name: /why ranked/i });
     fireEvent.click(whyButton);
@@ -347,10 +364,12 @@ describe('App search workflow', () => {
     expect(await screen.findByText('ir.example.org')).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Close corpus insights'));
 
-    // Open Crawl & Index drawer and confirm force reindex toggle exists
+    // Open Crawl & Index drawer and confirm force reindex toggle, PageRank, and Backup buttons exist
     fireEvent.click(screen.getByRole('button', { name: /crawl & index/i }));
     expect(await screen.findByText('Crawler & Index Operations')).toBeInTheDocument();
     expect(screen.getByText(/force recompute all cached embedding vectors/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /compute pagerank/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /backup database/i })).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Close operations drawer'));
 
     // Run search, inspect doc modal, and click page 2

@@ -20,7 +20,7 @@ All settings use the `PSE_` environment prefix:
 - `PSE_ADMIN_API_KEY`: Secret token protecting administrative endpoints (empty by default = fail-closed).
 - `PSE_ALLOWED_ORIGINS`: JSON list of permitted CORS origins.
 - `PSE_CRAWLER_USER_AGENT`, `PSE_CRAWLER_DEFAULT_DELAY_SECONDS`, `PSE_CRAWLER_TIMEOUT_SECONDS`, `PSE_CRAWLER_MAX_CONCURRENCY`, `PSE_CRAWLER_MAX_REDIRECTS`, `PSE_CRAWLER_MAX_RESPONSE_BYTES`, `PSE_CRAWLER_RESPECT_ROBOTS`.
-- `PSE_ENABLE_STEMMING`, `PSE_BM25_K1`, `PSE_BM25_B`, `PSE_RRF_K`, `PSE_KEYWORD_WEIGHT`, `PSE_SEMANTIC_WEIGHT`, `PSE_FRESHNESS_WEIGHT`.
+- `PSE_ENABLE_STEMMING`, `PSE_BM25_K1`, `PSE_BM25_B`, `PSE_RRF_K`, `PSE_KEYWORD_WEIGHT`, `PSE_SEMANTIC_WEIGHT`, `PSE_FRESHNESS_WEIGHT`, `PSE_PAGERANK_WEIGHT`.
 - `PSE_EMBEDDINGS_ENABLED`, `PSE_EMBEDDING_PROVIDER` (`none` | `fastembed` | `onnx_local` | `hash_test`), `PSE_EMBEDDING_MODEL_NAME`, `PSE_EMBEDDING_MODEL_VERSION`.
 - `PSE_HISTORY_RETENTION_DAYS`, `PSE_STORE_SEARCH_HISTORY`.
 
@@ -35,7 +35,9 @@ Interactive OpenAPI schemas are served at `/docs` and `/openapi.json`.
 | Method & Path | Purpose | Key Parameters / Notes |
 |---|---|---|
 | `GET /api/v1/health` | Health check | DB connectivity, indexed count, embedding status |
-| `GET /api/v1/search` | Search documents | `q`, `mode` (`keyword`\|`semantic`\|`hybrid`), `page`, `page_size`, `domain`, `language`, `date_from`, `date_to`, `sort` (`relevance`\|`date`), `safe_search` (`off`\|`moderate`\|`strict`), `explain` (`true`\|`false`) |
+| `GET /api/v1/search` | Search documents | `q`, `mode` (`keyword`\|`semantic`\|`hybrid`), `page`, `page_size`, `domain`, `language`, `date_from`, `date_to`, `sort` (`relevance`\|`date`), `safe_search` (`off`\|`moderate`\|`strict`), `explain` (`true`\|`false`); returns `facets`, `did_you_mean`, and local `instant_answer` |
+| `GET /api/v1/export` | Export results | `q`, `format` (`json`\|`csv`), `mode`, `limit` (`<=100`), `domain`, `language`, `date_from`, `date_to`, `sort`, `safe_search`; neutralizes spreadsheet formula cells (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, leading whitespace) |
+| `GET /opensearch.xml` | Browser search descriptor | Root-level `application/opensearchdescription+xml` pointing to `/?q={searchTerms}` |
 | `GET /api/v1/suggest` | Autocomplete | `q`, `limit` — combines local history and indexed vocabulary prefixes |
 | `GET /api/v1/documents/{id}` | Inspect document | Returns sanitized metadata, extracted headings, and body text |
 | `GET /api/v1/stats` | Corpus statistics | Total docs, tokens, `avgdl`, vocabulary size, FTS5 row count, top domains |
@@ -55,5 +57,8 @@ Interactive OpenAPI schemas are served at `/docs` and `/openapi.json`.
 | `POST /api/v1/index/rebuild` | Rebuild custom inverted index and SQLite FTS5 from stored documents and invalidate vector cache |
 | `GET /api/v1/index/stats` | Detailed index token & vocabulary metrics |
 | `POST /api/v1/index/verify` | Audit DF, TTF, `total_tokens`, `avgdl`, orphan postings, and FTS5 parity |
+| `POST /api/v1/ranking/pagerank` | Rebuild directed `page_links` graph and recompute damped PageRank scores |
+| `POST /api/v1/index/backup` | Create consistent online SQLite `.backup()` snapshot in `<db_dir>/backups/` (returns filename, byte size, SHA-256; rejects `:memory:`) |
+| `GET /api/v1/metrics` | Non-PII operational metrics in Prometheus `text/plain; version=0.0.4` format (never exposes queries, URLs, or secrets) |
 | `POST /api/v1/embeddings/reindex` | Generate or rebuild vector embeddings for active model version (`force=true` recomputes cached vectors) and invalidate vector cache |
 | `DELETE /api/v1/documents/{id}` | Delete document, promote earliest duplicate if canonical, purge postings/FTS5/embeddings, and invalidate vector cache |

@@ -14,7 +14,7 @@
 | Unicode analyzer & Porter stemmer | **From scratch** (`app/indexing/tokenizer.py`, `stemmer.py`) | Deterministic NFKC, accent folding, stopword handling, and 5-step Porter stemming |
 | Positional inverted index (`vocabulary_terms` + `postings`) | **From scratch** (`app/indexing/inverted_index.py`) | Exact TF/DF/TTF, positional phrase offsets, and transparent BM25 telemetry |
 | SQLite FTS5 full-text mirror (`documents_fts` + `documents_fts_vocab`) | **Established engine** (`app/indexing/fts_index.py`) | C-level SQLite FTS5 index synchronized transactionally for integrity cross-checks and unstemmed surface-form autocomplete suggestions |
-| Okapi BM25, freshness decay, RRF hybrid fusion, snippets | **From scratch** (`app/ranking/`, `app/retrieval/`) | Exact mathematical scoring, RRF rank fusion, and XSS-safe passage segment highlighting |
+| Okapi BM25 / BM25F, PageRank, freshness decay, spellcheck, instant answers, RRF hybrid fusion, snippets | **From scratch** (`app/ranking/`, `app/retrieval/`) | Exact field-weighted scoring, power-iteration link authority, Damerau-Levenshtein typo suggestions, safe AST math/unit/base answers, RRF rank fusion, and XSS-safe passage segment highlighting |
 | Vector store & optional semantic embeddings | **NumPy** + optional **FastEmbed / local ONNX Runtime** (`app/embeddings/`) | Cosine similarity over unit-normalized vectors, pure-Python `WordPieceTokenizer` + `onnx_local` provider, and graceful disabled fallback |
 | Web API & UI | **FastAPI + SQLAlchemy + React/Vite/Tailwind** | Typed REST v1 API and accessible search interface |
 
@@ -114,10 +114,11 @@ erDiagram
 - `domains`: Host-level `robots.txt` cache (`robots_fetched_at`), `crawl_delay_seconds`, allow/block status, and `doc_count`.
 - `crawl_jobs`: Seed URLs, crawl bounds (`max_depth`, `max_pages`), allow/block domain filters, progress counters, and `stop_requested`.
 - `crawl_attempts`: Per-URL fetch audit trail (`status`, `http_status`, `content_type`, `content_length`, `redirect_url`, `error_message`, `duration_ms`).
-- `documents`: Canonical extracted page record with `normalized_url` uniqueness, metadata, `content_hash`, 16-hex `simhash`, self-referential `is_duplicate_of_id` (with earliest-duplicate promotion when deleting a canonical document), and field token counts (`token_count`, `title_token_count`, `headings_token_count`).
+- `documents`: Canonical extracted page record with `normalized_url` uniqueness, metadata, `etag`/`last_modified` conditional crawl validators, `outgoing_links_json`, `pagerank_score`, `content_hash`, 16-hex `simhash`, self-referential `is_duplicate_of_id` (with earliest-duplicate promotion when deleting a canonical document), and field token counts (`token_count`, `title_token_count`, `headings_token_count`).
+- `page_links`: Directed canonical hyperlink graph (`source_doc_id`, `target_doc_id` with FK cascades and `ix_page_links_target_doc_id`, added in Alembic migration `0002_v02_crawl_and_links`).
 - `vocabulary_terms` & `postings`: Relational storage for the custom positional inverted index storing raw word positions (preserving stopword gaps for exact phrase matching).
-- `documents_fts`: SQLite `FTS5` virtual table (`unicode61 remove_diacritics 2`) kept synchronized with canonical `documents`.
+- `documents_fts`: SQLite `FTS5` virtual table (`unicode61 remove_diacritics 2`) kept synchronized with canonical `documents` alongside `documents_fts_vocab`.
 - `document_embeddings`: L2-normalized `float32` BLOB vectors keyed with `model_name`, `model_version`, `dimensions`, and `content_hash`.
 - `index_metadata`: Persisted corpus metrics (`total_documents`, `avg_doc_length`, `total_tokens`, `vocabulary_size`, `embedding_model`, `last_rebuild_at`).
 - `search_queries` & `search_history`: Local query metrics and user-clearable history with configurable retention (`history_retention_days`).
-- `application_settings`: Singleton (`id = 1`) search/ranking hyperparameters and privacy settings.
+- `application_settings`: Singleton (`id = 1`) search/ranking hyperparameters (including `pagerank_weight`) and privacy settings.

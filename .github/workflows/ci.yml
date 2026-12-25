@@ -123,6 +123,8 @@ jobs:
           curl -sf http://127.0.0.1:8000/api/v1/health | grep -q '"database_ok":true'
           UNAUTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8000/api/v1/index/rebuild)
           test "$UNAUTH_STATUS" = "401" -o "$UNAUTH_STATUS" = "403"
+          UNAUTH_METRICS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/metrics)
+          test "$UNAUTH_METRICS" = "401" -o "$UNAUTH_METRICS" = "403"
 
           docker run -d --name frontend --network pse-ci \
             -p 127.0.0.1:4173:4173 \
@@ -138,7 +140,9 @@ jobs:
           echo "$HEADERS" | grep -iq '^content-security-policy:'
           echo "$HEADERS" | grep -iq '^permissions-policy:'
           curl -sf http://127.0.0.1:4173/api/v1/health | grep -q '"database_ok":true'
-          echo "Nginx -> Backend proxy verified"
+          curl -sf http://127.0.0.1:4173/opensearch.xml | grep -q 'OpenSearchDescription'
+          curl -sf 'http://127.0.0.1:4173/api/v1/search?q=2%2B3*10' | grep -q '"value":"32"'
+          echo "Nginx -> Backend proxy, OpenSearch, metrics auth, and Instant Answers verified"
 
       - name: Dump logs and clean up containers
         if: always()

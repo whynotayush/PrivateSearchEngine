@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, Database, Play, RefreshCw, ShieldAlert, Square, X } from 'lucide-react';
+import {
+  Activity,
+  Database,
+  HardDriveDownload,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  Square,
+  X,
+} from 'lucide-react';
 import {
   ApiError,
   createCrawlJob,
+  createDatabaseBackup,
   fetchStats,
   getCrawlJob,
   listCrawlJobs,
   rebuildIndex,
+  recomputePageRank,
   reindexEmbeddings,
   stopCrawlJob,
   verifyIndex,
@@ -192,6 +203,39 @@ export function AdminDrawer({
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Integrity verification failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecomputePageRank = async () => {
+    setBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await recomputePageRank(adminToken);
+      setFeedback(
+        `PageRank updated: ${res.documents} docs, ${res.edges} link(s), converged=${String(res.converged)} in ${res.iterations} iter(s).`,
+      );
+      onIndexChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'PageRank computation failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBackupDatabase = async () => {
+    setBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await createDatabaseBackup(adminToken);
+      setFeedback(
+        `Backup saved: ${res.filename} (${res.size_bytes} bytes, sha256=${res.sha256.slice(0, 12)}…).`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Database backup failed.');
     } finally {
       setBusy(false);
     }
@@ -403,6 +447,24 @@ export function AdminDrawer({
               >
                 <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
                 Reindex Embeddings
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRecomputePageRank()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)]"
+              >
+                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                Compute PageRank
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleBackupDatabase()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)]"
+              >
+                <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
+                Backup Database
               </button>
             </div>
 

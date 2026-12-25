@@ -206,6 +206,7 @@ class SettingsRepository:
             keyword_weight=defaults.keyword_weight,
             semantic_weight=defaults.semantic_weight,
             freshness_weight=defaults.freshness_weight,
+            pagerank_weight=defaults.pagerank_weight,
             safe_search_mode="moderate",
             history_retention_days=defaults.history_retention_days,
             embeddings_enabled=defaults.embeddings_enabled,

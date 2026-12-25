@@ -18,10 +18,12 @@ The crawler is built to operate safely by default without overwhelming target we
 3. **Robots Compliance & Sitemap Discovery (`robots.py`, `sitemap.py`)**:
    - Fetches and caches `/robots.txt` per `(scheme, host, port)` (IPv6 bracketed, redirect-validated, 512 KiB capped) for 24 hours; transient `0`/`429`/`5xx` responses are not cached.
    - Matches specific bot group (`PrivateSearchEngineBot`) before `*`, evaluates longest matching `Allow`/`Disallow` prefix (with `*` wildcards and `$` end-anchors), and extracts `Crawl-delay` and `Sitemap` directives.
-   - Parses `robots.txt`-declared XML sitemaps (`<urlset>` / `<sitemapindex>`) once per origin per job when `max_depth >= 1` using `lxml` with `resolve_entities=False`, `no_network=True`, and `huge_tree=False` (XXE-safe).
+   - Parses `robots.txt`-declared XML sitemaps (`<urlset>` / `<sitemapindex>`) and proactively probes `{origin}/sitemap.xml` when `robots.txt` declares none (`max_depth >= 1`, gated by robots & delay) using `lxml` with `resolve_entities=False`, `no_network=True`, and `huge_tree=False` (XXE-safe).
+   - Enforces page-level `X-Robots-Tag` HTTP headers and HTML `<meta name="robots">` / bot-scoped directives (`noindex`, `nofollow`, `none`), recording `status="skipped_noindex"` without indexing while optionally following links on `noindex, follow`.
    - Treats `401`/`403` on `robots.txt` strictly as disallow-all.
 4. **Domain-Aware Crawl Frontier (`url_frontier.py`, `scheduler.py`)**:
    - Dispatches bounded concurrent workers (`asyncio.create_task` + `FIRST_COMPLETED`) enforcing `max_depth`, `max_pages`, `max_concurrency`, and `max_per_domain_concurrency`.
+   - Sends conditional `If-None-Match` (`ETag`) and `If-Modified-Since` (`Last-Modified`) headers on re-crawls, recording HTTP `304` responses as `status="not_modified"` and reusing persisted `outgoing_links_json` without re-indexing.
    - Tracks per-domain eligibility timestamps (`max(default_delay_seconds, robots.crawl_delay)`) so domains are never hammered concurrently or faster than permitted.
    - Persists progress incrementally, updates existing `CrawlAttempt` rows cleanly on ingestion errors, wraps job execution so failures transition to `"failed"`, and checks `CrawlJob.stop_requested` for prompt cancellation.
 5. **Streaming HTTP Fetcher (`fetcher.py`)**:

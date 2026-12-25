@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Moon,
   Server,
   Settings,
@@ -15,6 +16,7 @@ import { AdminDrawer } from './components/AdminDrawer';
 import { CorpusModal } from './components/CorpusModal';
 import { DocumentModal } from './components/DocumentModal';
 import { FiltersBar } from './components/FiltersBar';
+import { InstantAnswerCard } from './components/InstantAnswerCard';
 import { ResultCard } from './components/ResultCard';
 import { SearchBar } from './components/SearchBar';
 import { SettingsModal } from './components/SettingsModal';
@@ -22,6 +24,7 @@ import { useLocalHistory } from './hooks/useLocalHistory';
 import { useTheme } from './hooks/useTheme';
 import {
   ApiError,
+  buildExportUrl,
   deleteDocument,
   fetchDocumentDetail,
   fetchHealth,
@@ -630,7 +633,47 @@ export function App() {
                 </span>
               ) : null}
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {searchResponse && searchResponse.results.length > 0 && (
+                  <>
+                    <a
+                      href={buildExportUrl({
+                        q: submittedQuery,
+                        format: 'json',
+                        mode,
+                        domain: domain.trim() || undefined,
+                        language: language.trim() || undefined,
+                        date_from: dateFrom || undefined,
+                        date_to: dateTo || undefined,
+                        sort,
+                        safe_search: safeSearch,
+                      })}
+                      download="search-results.json"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] hover:bg-[var(--surface-muted)]"
+                    >
+                      <Download className="h-3 w-3" aria-hidden="true" />
+                      JSON
+                    </a>
+                    <a
+                      href={buildExportUrl({
+                        q: submittedQuery,
+                        format: 'csv',
+                        mode,
+                        domain: domain.trim() || undefined,
+                        language: language.trim() || undefined,
+                        date_from: dateFrom || undefined,
+                        date_to: dateTo || undefined,
+                        sort,
+                        safe_search: safeSearch,
+                      })}
+                      download="search-results.csv"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] hover:bg-[var(--surface-muted)]"
+                    >
+                      <Download className="h-3 w-3" aria-hidden="true" />
+                      CSV
+                    </a>
+                  </>
+                )}
                 <label className="flex items-center gap-1.5">
                   <span>Per page</span>
                   <select
@@ -665,6 +708,69 @@ export function App() {
               </div>
             </div>
 
+            {!loading &&
+              searchResponse?.facets &&
+              (searchResponse.facets.domains.length > 1 ||
+                searchResponse.facets.languages.length > 1 ||
+                domain.trim().length > 0 ||
+                language.trim().length > 0) && (
+                <div
+                  aria-label="Result facets"
+                  className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                >
+                  {searchResponse.facets.domains.slice(0, 6).map((bucket) => {
+                    const active = domain.trim().toLowerCase() === bucket.value.toLowerCase();
+                    return (
+                      <button
+                        key={`dom-${bucket.value}`}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          const nextDomain = active ? '' : bucket.value;
+                          setDomain(nextDomain);
+                          setFiltersOpen(true);
+                          void executeSearch(submittedQuery, 1, { domain: nextDomain });
+                        }}
+                        className={`rounded-full border px-2.5 py-0.5 font-mono transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        {bucket.value} ({bucket.count})
+                      </button>
+                    );
+                  })}
+                  {searchResponse.facets.languages.slice(0, 4).map((bucket) => {
+                    const active = language.trim().toLowerCase() === bucket.value.toLowerCase();
+                    return (
+                      <button
+                        key={`lang-${bucket.value}`}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          const nextLang = active ? '' : bucket.value;
+                          setLanguage(nextLang);
+                          setFiltersOpen(true);
+                          void executeSearch(submittedQuery, 1, { language: nextLang });
+                        }}
+                        className={`rounded-full border px-2.5 py-0.5 font-mono uppercase transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'border-[var(--border)] bg-[var(--surface-muted)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        {bucket.value} ({bucket.count})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+            {!loading && searchResponse?.instant_answer && !error && (
+              <InstantAnswerCard answer={searchResponse.instant_answer} />
+            )}
+
             {error && (
               <div
                 role="alert"
@@ -674,15 +780,36 @@ export function App() {
               </div>
             )}
 
-            {!loading && searchResponse && searchResponse.results.length === 0 && !error && (
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center">
-                <p className="text-base font-medium">No matching indexed documents found.</p>
-                <p className="mt-1 text-xs text-[var(--fg-muted)]">
-                  Try broader terms, remove strict filters, or crawl permitted seed URLs from Crawl
-                  &amp; Index.
-                </p>
-              </div>
-            )}
+            {!loading &&
+              searchResponse &&
+              searchResponse.results.length === 0 &&
+              (!searchResponse.instant_answer || Boolean(searchResponse.did_you_mean)) &&
+              !error && (
+                <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center">
+                  <p className="text-base font-medium">No matching indexed documents found.</p>
+                  {searchResponse.did_you_mean && (
+                    <p className="mt-2 text-sm text-[var(--fg-muted)]">
+                      Did you mean{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const correction = searchResponse.did_you_mean!;
+                          setQuery(correction);
+                          void executeSearch(correction, 1);
+                        }}
+                        className="font-semibold text-[var(--accent)] hover:underline"
+                      >
+                        {searchResponse.did_you_mean}
+                      </button>
+                      ?
+                    </p>
+                  )}
+                  <p className="mt-1 text-xs text-[var(--fg-muted)]">
+                    Try broader terms, remove strict filters, or crawl permitted seed URLs from
+                    Crawl &amp; Index.
+                  </p>
+                </div>
+              )}
 
             <div className="space-y-4">
               {searchResponse?.results.map((item) => (

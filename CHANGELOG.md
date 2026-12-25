@@ -2,6 +2,23 @@
 
 All notable changes to Private Search Engine are documented in this file.
 
+## [0.2.0] - 2026-12-25
+
+### Added
+- **Incremental Conditional Re-Crawling**: `ETag`/`If-None-Match` and `Last-Modified`/`If-Modified-Since` headers with HTTP `304 Not Modified` handling (`status="not_modified"`, reusing stored outgoing links without re-parsing/re-indexing).
+- **Proactive Sitemap Discovery & Page-Level Robots Directives**: Probes `{origin}/sitemap.xml` when `robots.txt` declares no sitemap (`max_depth >= 1`, robots/delay-gated) and enforces `X-Robots-Tag` and HTML `<meta name="robots">` (`noindex`, `nofollow`, `none`, bot-scoped directives) with `status="skipped_noindex"`.
+- **Directed Link Graph & Damped PageRank (`app/ranking/pagerank.py`)**: Persisted `page_links` table (Alembic migration `0002_v02_crawl_and_links`), power-iteration PageRank with damping factor `0.85` and dangling-node mass redistribution, automatic refresh after crawl jobs, `POST /api/v1/ranking/pagerank`, and configurable `pagerank_weight` setting.
+- **BM25F Field-Weighted Ranking & Explanations**: `BM25Scorer.score_term_bm25f()` weighting title (`3.0`), headings (`2.0`), and body (`1.0`) with field-specific length normalization plus `pagerank_score` inside `RankingExplanation`.
+- **Fuzzy Spellcheck ("Did you mean?")**: Optimal String Alignment Damerau-Levenshtein distance (`app/retrieval/spellcheck.py`) against unstemmed `documents_fts_vocab` (with `vocabulary_terms` fallback) triggered on zero-hit queries.
+- **Zero-Tracking Local Instant Answers (`app/retrieval/instant_answers.py`)**: Pure-Python AST arithmetic evaluator (zero `eval()`, clamped exponents/nodes, ISO-date and hyphenated-word guards), unit conversions (length, mass, temperature, SI/IEC data), and number-base conversions (`hex`, `bin`, `oct`, `dec`), rendered in `InstantAnswerCard` with copy support.
+- **Pre-Pagination Facets, Filter-Parity Export & OpenSearch/PWA**: Domain and language facet chips (toggleable with `aria-pressed`), `GET /api/v1/export` (`json`/`csv` with `date_from`/`date_to`/`sort`/`safe_search` parity and tighter CSV formula neutralization covering leading whitespace and `\n`), `GET /opensearch.xml`, `manifest.webmanifest`, and vector `icon.svg`.
+- **Admin Operations & Observability**: Zero-dependency Prometheus exposition endpoint (`GET /api/v1/metrics`, admin-only, zero PII/queries) and consistent online SQLite `.backup()` snapshot endpoint (`POST /api/v1/index/backup`, admin-only, server-chosen filename + SHA-256) with **Compute PageRank** and **Backup Database** controls in `AdminDrawer`.
+- **IR Quality Evaluation Harness (`benchmarks/ir_eval.py`)**: Graded relevance corpus computing `MRR`, `P@3`, `R@3`, and `NDCG@5` across BM25F, BM25F+PageRank, and Hybrid RRF+PageRank.
+
+### Fixed
+- Preserved persisted `pagerank_weight` in `AppContainer.build_retriever()` when called with `app_settings=None`.
+- Hardened CSV formula neutralization for leading whitespace and newline prefixes, and used `source_path.as_uri()` for URI-safe SQLite hot backups.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

@@ -1,10 +1,12 @@
 import type {
   ApplicationSettings,
+  BackupResponse,
   CrawlJob,
   DocumentDetail,
   HealthResponse,
   HistoryEntry,
   IndexVerifyResponse,
+  PageRankResponse,
   SearchQueryParams,
   SearchResponse,
   StatsResponse,
@@ -203,4 +205,42 @@ export async function reindexEmbeddings(
     method: 'POST',
     adminToken,
   });
+}
+
+export async function recomputePageRank(adminToken: string): Promise<PageRankResponse> {
+  return requestJson<PageRankResponse>('/ranking/pagerank', {
+    method: 'POST',
+    adminToken,
+  });
+}
+
+export async function createDatabaseBackup(adminToken: string): Promise<BackupResponse> {
+  return requestJson<BackupResponse>('/index/backup', {
+    method: 'POST',
+    adminToken,
+  });
+}
+
+export function buildExportUrl(params: {
+  q: string;
+  format: 'json' | 'csv';
+  mode?: string;
+  domain?: string;
+  language?: string;
+  date_from?: string;
+  date_to?: string;
+  sort?: string;
+  safe_search?: string;
+}): string {
+  const qs = new URLSearchParams();
+  qs.set('q', params.q);
+  qs.set('format', params.format);
+  if (params.mode) qs.set('mode', params.mode);
+  if (params.domain) qs.set('domain', params.domain);
+  if (params.language) qs.set('language', params.language);
+  if (params.date_from) qs.set('date_from', params.date_from);
+  if (params.date_to) qs.set('date_to', params.date_to);
+  if (params.sort) qs.set('sort', params.sort);
+  if (params.safe_search) qs.set('safe_search', params.safe_search);
+  return `${API_BASE}/export?${qs.toString()}`;
 }

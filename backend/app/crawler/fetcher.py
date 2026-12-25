@@ -19,6 +19,7 @@ from app.crawler.policies import (
     is_domain_permitted,
     parse_content_type_mime,
 )
+from app.crawler.robots import parse_robots_directives
 from app.crawler.url_normalizer import extract_host, normalize_url
 from app.security.network_safety import DNSResolver, UnsafeTargetError, validate_url_target
 
@@ -59,6 +60,11 @@ class FetchResult:
     html: str
     redirect_chain: tuple[str, ...]
     duration_ms: float
+    etag: str | None = None
+    last_modified: str | None = None
+    not_modified: bool = False
+    x_robots_noindex: bool = False
+    x_robots_nofollow: bool = False
 
 
 def _parse_retry_after(header_value: str | None, default_delay: float = 2.0) -> float:
@@ -144,6 +150,7 @@ class SafeHttpFetcher:
         require_html: bool = False,
         truncate_at: int | None = None,
         accept_header: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[httpx.Response, bytearray]:
         """Validate target DNS/IP, connect safely, and stream bounded body bytes."""
         try:
@@ -171,6 +178,8 @@ class SafeHttpFetcher:
                     extensions["sni_hostname"] = target.host
         if accept_header:
             headers["Accept"] = accept_header
+        if extra_headers:
+            headers.update(extra_headers)
 
         request = self._client.build_request(
             "GET",
@@ -229,6 +238,7 @@ class SafeHttpFetcher:
         require_html: bool = False,
         truncate_at: int | None = None,
         accept_header: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[httpx.Response, bytearray, str, list[str]]:
         current_url = initial_url
         redirect_chain: list[str] = []
@@ -239,6 +249,7 @@ class SafeHttpFetcher:
                     require_html=require_html,
                     truncate_at=truncate_at,
                     accept_header=accept_header,
+                    extra_headers=extra_headers if hop == 0 else None,
                 )
             except FetchError as exc:
                 if hop > 0 and exc.error_code == "unsafe_target" and exc.redirect_url is None:
@@ -292,10 +303,21 @@ class SafeHttpFetcher:
             error_code="too_many_redirects",
         )
 
-    async def fetch_html(self, url: str) -> FetchResult:
-        """Fetch an HTML webpage responsibly with redirect revalidation and retries."""
+    async def fetch_html(
+        self,
+        url: str,
+        *,
+        if_none_match: str | None = None,
+        if_modified_since: str | None = None,
+    ) -> FetchResult:
+        """Fetch an HTML webpage responsibly with conditional headers, redirects, and retries."""
         started = time.perf_counter()
         last_error: FetchError | None = None
+        cond_headers: dict[str, str] = {}
+        if if_none_match:
+            cond_headers["If-None-Match"] = if_none_match
+        if if_modified_since:
+            cond_headers["If-Modified-Since"] = if_modified_since
 
         for attempt in range(self.policy.max_retries + 1):
             current_url = url
@@ -303,8 +325,27 @@ class SafeHttpFetcher:
                 response, body, current_url, redirect_chain = await self._fetch_following_redirects(
                     current_url,
                     require_html=True,
+                    extra_headers=cond_headers or None,
                 )
                 code = response.status_code
+
+                if code == 304:
+                    normalized_final = normalize_url(current_url)
+                    duration_ms = (time.perf_counter() - started) * 1000.0
+                    return FetchResult(
+                        requested_url=url,
+                        final_url=current_url,
+                        normalized_final_url=normalized_final,
+                        status_code=304,
+                        content_type="",
+                        content_length=0,
+                        html="",
+                        redirect_chain=tuple(redirect_chain),
+                        duration_ms=duration_ms,
+                        etag=response.headers.get("etag") or if_none_match,
+                        last_modified=response.headers.get("last-modified") or if_modified_since,
+                        not_modified=True,
+                    )
 
                 if code in {429, 503}:
                     wait_s = _parse_retry_after(response.headers.get("retry-after"))
@@ -357,6 +398,10 @@ class SafeHttpFetcher:
 
                 normalized_final = normalize_url(current_url)
                 duration_ms = (time.perf_counter() - started) * 1000.0
+                x_noindex, x_nofollow = parse_robots_directives(
+                    response.headers.get_list("x-robots-tag"),
+                    self.user_agent,
+                )
                 return FetchResult(
                     requested_url=url,
                     final_url=current_url,
@@ -367,6 +412,11 @@ class SafeHttpFetcher:
                     html=html_text,
                     redirect_chain=tuple(redirect_chain),
                     duration_ms=duration_ms,
+                    etag=response.headers.get("etag"),
+                    last_modified=response.headers.get("last-modified"),
+                    not_modified=False,
+                    x_robots_noindex=x_noindex,
+                    x_robots_nofollow=x_nofollow,
                 )
             except FetchError as exc:
                 last_error = exc

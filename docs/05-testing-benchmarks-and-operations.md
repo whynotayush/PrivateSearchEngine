@@ -4,12 +4,12 @@
 
 | Layer | Location | Scope |
 |---|---|---|
-| **Backend Unit** | `tests/unit/` | URL normalization, `robots.txt` RFC 9309 specificity, XXE-safe XML sitemap parsing, crawl frontier politeness, HTML boilerplate stripping, malformed HTML recovery, SimHash deduplication, Porter stemmer, inverted index DF/TTF/total_tokens invariants, exact analytical BM25 math, boolean AST query parser operators, snippets, `WordPieceTokenizer` & `onnx_local` provider, vector caching, canonical delete duplicate promotion, and hardening regressions (`test_hardening_regressions.py`) |
+| **Backend Unit** | `tests/unit/` | URL normalization, `robots.txt` RFC 9309 specificity, `X-Robots-Tag`/`<meta name="robots">` (`noindex`/`nofollow`/`none`), conditional `304` re-crawl, proactive `/sitemap.xml` probing, XXE-safe XML sitemap parsing, crawl frontier politeness, HTML boilerplate stripping, malformed HTML recovery, SimHash deduplication, Porter stemmer, inverted index DF/TTF/total_tokens invariants, exact analytical BM25 + BM25F math, damped PageRank convergence, Damerau-Levenshtein spellcheck, safe AST Instant Answers, Prometheus metrics auth/privacy, online SQLite backup, boolean AST query parser operators, snippets, `WordPieceTokenizer` & `onnx_local` provider, vector caching, canonical delete duplicate promotion, and hardening regressions (`test_hardening_regressions.py`, `test_final_audit_regressions.py`, `test_v02_features.py`) |
 | **Backend Integration** | `tests/integration/` | Full pipeline (`MockTransport` -> Crawl -> Parse -> DB -> Inverted Index + FTS5 -> Search -> REST API), history retention & deletion, settings updates, index rebuild & verify, job cancellation |
 | **Security** | `tests/security/` | Private/loopback/link-local/CGNAT/IPv4-mapped SSRF blocking, DNS rebinding detection, redirect-to-private-IP blocking, oversized response cutoff, unsupported MIME rejection, fail-closed admin auth (`503`/`401`/`403`), SQL/FTS5 injection, XSS payload sanitization, `413` body size limit, `429` sliding-window rate limiting |
 | **Performance** | `tests/performance/` | Automated synthetic corpus regression test verifying latency percentiles and index footprint |
 | **End-to-End** | `tests/e2e/` | Real local `ThreadingHTTPServer` crawled over TCP by `SafeHttpFetcher`, indexed into SQLite WAL + FTS5, and queried end-to-end via FastAPI `TestClient` |
-| **Frontend Unit** | `frontend/src/App.test.tsx` | Safe React segment highlighting (XSS resilience), search workflow, ranking explanation expansion, filter bar, settings modal privacy controls, `CorpusModal` Insights, `AdminDrawer` (`forceReindex` toggle), `DocumentModal` inspector, pagination URL sync, `combobox` role, and offline health banner |
+| **Frontend Unit** | `frontend/src/App.test.tsx` | Safe React segment highlighting (XSS resilience), search workflow, `InstantAnswerCard`, toggleable facet chips (`aria-pressed`), ranking explanation expansion, filter bar, settings modal privacy controls, `CorpusModal` Insights, `AdminDrawer` (`forceReindex`, `Compute PageRank`, `Backup Database`), `DocumentModal` inspector, pagination URL sync, StrictMode deep-links, `combobox` role, and offline health banner |
 
 ---
 
@@ -22,7 +22,7 @@
 - **Retrieval Latency**: `p50`, `p95`, and `p99` across 60 mixed keyword and hybrid (RRF) queries including phrase and exclusion operators.
 - **Resource Footprint**: Total on-disk SQLite + WAL byte footprint and Python peak heap tracked via `tracemalloc`.
 
-*(Measured results from the latest run are recorded in the root [README.md](../README.md).)*
+*(Measured results from the latest throughput run and `benchmarks/ir_eval.py` MRR/P@3/R@3/NDCG@5 evaluation are recorded in the root [README.md](../README.md).)*
 
 ---
 
@@ -52,7 +52,8 @@
 ## 5. Future Roadmap
 
 - Distributed crawl frontier & worker queue backed by PostgreSQL/Redis with HNSW vector indexing (`pgvector` / Qdrant) behind existing `IndexBackend` and `VectorStore` interfaces.
-- Proactive `/sitemap.xml` probing (beyond `robots.txt`-declared sitemaps) and incremental `ETag` / `If-Modified-Since` conditional re-crawling.
-- Multi-language Snowball stemming plugins and BM25F field-specific saturation tuning.
+- Multi-language Snowball stemming and CJK segmentation plugins.
+- Local ONNX cross-encoder reranking stage for top-$K$ candidates.
 - Optional headless browser rendering worker strictly isolated behind SSRF network egress proxies.
+- Anchor-text indexing on `page_links` and multi-user authentication / RBAC for shared team deployments.
 - Full transitive hash-pinned Python lockfiles generated on a manylinux build host (`pip-compile --generate-hashes`).
