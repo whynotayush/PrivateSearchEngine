@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to Private Search Engine are documented in this file.
+
+## [0.1.0] - 2026-12-24
+
+### Added
+- Phase 0 architecture proposal, threat model, database schema, and phase-wise acceptance criteria.
+- Modular FastAPI backend (`app/api`, `app/crawler`, `app/parser`, `app/indexing`, `app/retrieval`, `app/ranking`, `app/embeddings`, `app/database`, `app/security`, `app/services`).
+- Responsible async web crawler with SSRF/DNS-rebinding protection, `robots.txt` compliance, crawl frontier, domain rate intervals, and cancellation support.
+- Resilient HTML extraction pipeline (`lxml` + `BeautifulSoup4` fallback), metadata parsing, SHA-256 exact deduplication, and 64-bit SimHash near-duplicate detection.
+- Custom positional inverted index + Porter stemmer paired with transactional SQLite FTS5 indexing and integrity verification.
+- Boolean/phrase/prefix query parser, exact BM25 scoring, freshness & field signals, optional ONNX/pluggable semantic embeddings, Reciprocal Rank Fusion (RRF), and transparent per-result ranking explanations.
+- Accessible, minimal React + TypeScript + Tailwind search interface with Insights (`CorpusModal`), filters, URL query-param sync, document inspector/deletion, `AbortController` cancellation, local/server history controls, settings, and token-protected admin console (with `forceReindex` toggle).
+- Comprehensive unit (including `test_hardening_regressions.py` and `test_onnx_and_sitemap.py`), integration, security, performance benchmark, and end-to-end test suites plus split runtime/dev lockfiles (`requirements.lock` / `requirements-dev.lock`), full engineering documentation, and CI workflows.
+
+### Fixed & Hardened
+- Crawler `Retry-After` HTTP-date parsing, charset detection, IPv6 `robots.txt` redirect handling, IP-literal TLS SNI/pooling guards, concurrent worker dispatch, non-caching of transient `0`/`429`/`5xx` robots errors, and XXE-safe `robots.txt`-declared sitemap discovery.
+- Parser `<base href>` resolution, multi-`<article>` selection, `<pre>` newlines, table cells, recursive JSON-LD `@graph`, math inequality preservation, and Unicode SimHash tokenization.
+- Raw stopword-gap phrase positions, `LIKE` wildcard escaping, canonical duplicate promotion and stale embedding cleanup on delete, `VectorStore.invalidate_cache()` wiring, boolean AST query parser precedence, deferred `Document.main_text` loading in a single DB session, and dynamic `PUT /api/v1/settings` embedding reload.
+- Stabilized modal/drawer `useEffect` dependencies via refs so parent state updates no longer wipe settings status banners, reset dirty edits, steal focus, or re-fetch job logs per keystroke.
+- Fixed React StrictMode double-mount abort hang on deep-linked `/?q=...` URL loads and switched mobile header utility labels from `hidden sm:inline` to `sr-only sm:not-sr-only` for screen-reader accessibility.
+- Adversarial final audit fixes: removed broken `COPY alembic ./alembic` in `backend/Dockerfile`, added `--proxy-headers` with safe `PSE_FORWARDED_ALLOW_IPS`, enforced domain policy and `robots.txt` on HTTP redirects, kept scheduler waiting for final in-flight page ingestion at `max_pages`, replaced `robots.txt` regex matching with linear-time glob matching, restricted sitemap discovery to permitted hosts after robots checks, stripped operators and enforced exclusions/boolean clauses in Hybrid RRF mode, gated `search_queries` behind `store_search_history` and cleared/purged it with history, added monotonic `embeddings_revision` cache signature for `VectorStore`, fixed `onnx_local` probe failure cleanup with locking, tokenized `passes_safe_search` via regex, reparented child duplicates on canonical re-index, preserved inline HTML tags in `content_extractor`, checked FTS5 ID-set parity in `verify_integrity`, moved rate-limit checks ahead of body streaming with `Permissions-Policy`, fixed Tailwind v4 manual `.dark` variant, added modal `useFocusTrap` and `/` shortcut guards, prevented `loadSystemMetadata` from overwriting URL overrides, added `Headings TF` column, formatted FastAPI `422` validation arrays, added `nginx.conf` CSP/`Permissions-Policy`, added Docker healthcheck, and made `scripts/run_checks.sh` portable.
+- Added unstemmed `documents_fts_vocab` (`fts5vocab`) autocomplete suggestions, stemmed prefix search fallback (`database*`), IPv4 & IDN punycode domain-filter validation, `asyncio.to_thread` offloading for page parse/index/embed ingestion, bounded background crawl task registry with lifespan cancellation, `run_immediately` `max_pages <= 50` and domain allow/block validation, post-commit embedding reload in `PUT /api/v1/settings`, whitespace rejection on `embedding_model_name`, noise-skipping `<h1>` title fallback, O(N) multi-`<article>` ancestor check, full `SettingsModal` backend controls, active crawl job auto-polling in `AdminDrawer`, and `Enter`-to-apply in `FiltersBar`.

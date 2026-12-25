@@ -1,0 +1,16 @@
+"""Top-level v1 API router aggregating all feature routers."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from app.api.routes import crawl, documents, health, history, index, search, settings_routes
+
+api_router = APIRouter()
+api_router.include_router(health.router)
+api_router.include_router(search.router)
+api_router.include_router(documents.router)
+api_router.include_router(history.router)
+api_router.include_router(settings_routes.router)
+api_router.include_router(crawl.router)
+api_router.include_router(index.router)

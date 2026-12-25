@@ -1,0 +1,87 @@
+"""Runtime settings read (public) and administrative update endpoints."""
+
+from __future__ import annotations
+
+from typing import Literal, cast
+
+from fastapi import APIRouter, HTTPException, status
+
+from app.api.dependencies import AdminAuthDep, ContainerDep
+from app.database.models import ApplicationSettings
+from app.database.repositories import SettingsRepository
+from app.schemas.api import SettingsResponseSchema, SettingsUpdateSchema
+
+router = APIRouter(prefix="/settings", tags=["settings"])
+
+
+def _to_schema(row: ApplicationSettings, embeddings_available: bool) -> SettingsResponseSchema:
+    mode_val = row.default_search_mode
+    mode: Literal["keyword", "semantic", "hybrid"] = (
+        cast(Literal["keyword", "semantic", "hybrid"], mode_val)
+        if mode_val in {"keyword", "semantic", "hybrid"}
+        else "keyword"
+    )
+    safe_val = row.safe_search_mode
+    safe: Literal["off", "moderate", "strict"] = (
+        cast(Literal["off", "moderate", "strict"], safe_val)
+        if safe_val in {"off", "moderate", "strict"}
+        else "moderate"
+    )
+    return SettingsResponseSchema(
+        default_search_mode=mode,
+        default_page_size=row.default_page_size,
+        max_page_size=row.max_page_size,
+        bm25_k1=row.bm25_k1,
+        bm25_b=row.bm25_b,
+        rrf_k=row.rrf_k,
+        keyword_weight=row.keyword_weight,
+        semantic_weight=row.semantic_weight,
+        freshness_weight=row.freshness_weight,
+        safe_search_mode=safe,
+        history_retention_days=row.history_retention_days,
+        embeddings_enabled=row.embeddings_enabled,
+        embeddings_available=embeddings_available,
+        embedding_model_name=row.embedding_model_name,
+    )
+
+
+@router.get("", response_model=SettingsResponseSchema)
+def get_application_settings(container: ContainerDep) -> SettingsResponseSchema:
+    """Return non-sensitive search engine runtime configuration."""
+    with container.db.session() as session:
+        row = SettingsRepository(session).get_or_create(container.settings)
+        emb_status = container.model_manager.status()
+        return _to_schema(row, emb_status.available)
+
+
+@router.put("", response_model=SettingsResponseSchema)
+def update_application_settings(
+    payload: SettingsUpdateSchema,
+    container: ContainerDep,
+    _: AdminAuthDep,
+) -> SettingsResponseSchema:
+    """Update search ranking and privacy settings (admin only)."""
+    with container.db.session() as session:
+        row = SettingsRepository(session).get_or_create(container.settings)
+        updates = payload.model_dump(exclude_none=True)
+        new_default_size = updates.get("default_page_size", row.default_page_size)
+        new_max_size = updates.get("max_page_size", row.max_page_size)
+        if new_default_size > new_max_size:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="default_page_size cannot exceed max_page_size.",
+            )
+        for field_name, value in updates.items():
+            setattr(row, field_name, value)
+        session.flush()
+        next_enabled = row.embeddings_enabled
+        next_model = row.embedding_model_name
+        # Materialize schema before exiting session so commit succeeds prior to container reload
+        response_schema = _to_schema(row, container.model_manager.status().available)
+
+    container.refresh_embedding_settings(
+        embeddings_enabled=next_enabled,
+        embedding_model_name=next_model,
+    )
+    response_schema.embeddings_available = container.model_manager.status().available
+    return response_schema

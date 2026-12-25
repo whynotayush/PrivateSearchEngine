@@ -1,0 +1,272 @@
+"""Pydantic schemas for health, search, suggestions, documents, stats, settings, and crawl jobs."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    app_name: str
+    version: str
+    database_ok: bool
+    indexed_documents: int
+    embeddings_enabled: bool
+    embeddings_available: bool
+    embedding_model: str | None = None
+
+
+class SnippetSegmentSchema(BaseModel):
+    text: str
+    highlighted: bool
+
+
+class TermExplanationSchema(BaseModel):
+    term: str
+    term_frequency: int
+    title_frequency: int
+    headings_frequency: int
+    document_frequency: int
+    idf: float
+    bm25_component: float
+
+
+class RankingExplanationSchema(BaseModel):
+    mode: str
+    final_score: float
+    bm25_score: float
+    bm25_k1: float
+    bm25_b: float
+    term_breakdown: list[TermExplanationSchema]
+    semantic_similarity: float | None = None
+    rrf_keyword_rank: int | None = None
+    rrf_semantic_rank: int | None = None
+    rrf_score: float | None = None
+    title_match_ratio: float
+    headings_match_ratio: float
+    exact_phrase_match: bool
+    freshness_score: float
+    domain_boost: float
+    query_coverage_ratio: float
+    signals_summary: list[str]
+
+
+class SearchResultItemSchema(BaseModel):
+    document_id: int
+    url: str
+    normalized_url: str
+    canonical_url: str | None = None
+    domain: str
+    title: str
+    title_segments: list[SnippetSegmentSchema]
+    snippet_segments: list[SnippetSegmentSchema]
+    meta_description: str
+    language: str | None = None
+    author: str | None = None
+    published_at: datetime | None = None
+    crawled_at: datetime
+    word_count: int
+    score: float
+    explanation: RankingExplanationSchema | None = None
+
+
+class SearchResponseSchema(BaseModel):
+    query: str
+    normalized_query: str
+    requested_mode: str
+    effective_mode: str
+    total_results: int
+    page: int
+    page_size: int
+    total_pages: int
+    duration_ms: float
+    results: list[SearchResultItemSchema]
+
+
+class SuggestItemSchema(BaseModel):
+    text: str
+    source: Literal["history", "vocabulary"]
+
+
+class SuggestResponseSchema(BaseModel):
+    query: str
+    suggestions: list[SuggestItemSchema]
+
+
+class DocumentHeadingSchema(BaseModel):
+    level: int
+    text: str
+
+
+class DocumentDetailSchema(BaseModel):
+    id: int
+    url: str
+    normalized_url: str
+    canonical_url: str | None = None
+    domain: str
+    title: str
+    meta_description: str
+    main_text: str
+    headings: list[DocumentHeadingSchema]
+    language: str | None = None
+    author: str | None = None
+    published_at: datetime | None = None
+    http_status: int
+    word_count: int
+    token_count: int
+    is_duplicate_of_id: int | None = None
+    crawled_at: datetime
+    indexed_at: datetime | None = None
+
+
+class DomainSummarySchema(BaseModel):
+    host: str
+    doc_count: int
+    crawl_delay_seconds: float | None = None
+    last_crawled_at: datetime | None = None
+
+
+class StatsResponseSchema(BaseModel):
+    total_documents: int
+    total_tokens: int
+    avg_doc_length: float
+    vocabulary_size: int
+    fts5_documents: int
+    embeddings_enabled: bool
+    embeddings_available: bool
+    embedding_model_name: str | None = None
+    top_domains: list[DomainSummarySchema]
+
+
+class HistoryEntrySchema(BaseModel):
+    id: int
+    query_text: str
+    mode: str
+    result_count: int
+    created_at: datetime
+
+
+class HistoryListResponseSchema(BaseModel):
+    items: list[HistoryEntrySchema]
+
+
+class ClearHistoryResponseSchema(BaseModel):
+    deleted_count: int
+
+
+class SettingsResponseSchema(BaseModel):
+    default_search_mode: Literal["keyword", "semantic", "hybrid"]
+    default_page_size: int
+    max_page_size: int
+    bm25_k1: float
+    bm25_b: float
+    rrf_k: int
+    keyword_weight: float
+    semantic_weight: float
+    freshness_weight: float
+    safe_search_mode: Literal["off", "moderate", "strict"]
+    history_retention_days: int
+    embeddings_enabled: bool
+    embeddings_available: bool
+    embedding_model_name: str
+
+
+class SettingsUpdateSchema(BaseModel):
+    default_search_mode: Literal["keyword", "semantic", "hybrid"] | None = None
+    default_page_size: int | None = Field(default=None, ge=1, le=50)
+    max_page_size: int | None = Field(default=None, ge=5, le=100)
+    bm25_k1: float | None = Field(default=None, ge=0.0, le=5.0)
+    bm25_b: float | None = Field(default=None, ge=0.0, le=1.0)
+    rrf_k: int | None = Field(default=None, ge=1, le=500)
+    keyword_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    semantic_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    freshness_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    safe_search_mode: Literal["off", "moderate", "strict"] | None = None
+    history_retention_days: int | None = Field(default=None, ge=0, le=3650)
+    embeddings_enabled: bool | None = None
+    embedding_model_name: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @field_validator("embedding_model_name")
+    @classmethod
+    def _validate_model_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("embedding_model_name must not be empty or whitespace")
+        return trimmed
+
+
+class CrawlJobCreateSchema(BaseModel):
+    seed_urls: list[str] = Field(..., min_length=1, max_length=25)
+    max_depth: int = Field(default=1, ge=0, le=5)
+    max_pages: int = Field(default=15, ge=1, le=500)
+    allowed_domains: list[str] = Field(default_factory=list, max_length=50)
+    blocked_domains: list[str] = Field(default_factory=list, max_length=50)
+    run_immediately: bool = False
+
+
+class CrawlAttemptSchema(BaseModel):
+    id: int
+    url: str
+    normalized_url: str
+    depth: int
+    status: str
+    http_status: int | None = None
+    content_type: str | None = None
+    content_length: int | None = None
+    redirect_url: str | None = None
+    error_message: str | None = None
+    duration_ms: float | None = None
+    attempted_at: datetime
+
+
+class CrawlJobResponseSchema(BaseModel):
+    id: int
+    seed_urls: list[str]
+    status: str
+    max_depth: int
+    max_pages: int
+    allowed_domains: list[str]
+    blocked_domains: list[str]
+    pages_discovered: int
+    pages_crawled: int
+    pages_indexed: int
+    pages_failed: int
+    error_summary: str | None = None
+    stop_requested: bool
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    created_at: datetime
+    attempts: list[CrawlAttemptSchema] = Field(default_factory=list)
+
+
+class IndexRebuildResponseSchema(BaseModel):
+    total_documents: int
+    total_tokens: int
+    avg_doc_length: float
+    vocabulary_size: int
+    fts5_documents: int
+
+
+class IndexVerifyResponseSchema(BaseModel):
+    ok: bool
+    total_documents: int
+    metadata_documents: int
+    avg_doc_length: float
+    metadata_avg_doc_length: float
+    vocabulary_terms: int
+    postings_count: int
+    fts5_documents: int
+    issues: list[str]
+
+
+class ReindexEmbeddingsResponseSchema(BaseModel):
+    processed: int
+    skipped_cached: int
+    total_vectors: int
+    model_name: str
+    model_version: str

@@ -1,0 +1,347 @@
+"""Search execution, pagination, sorting, suggestions, and history service."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from datetime import UTC, date, datetime
+
+from sqlalchemy import select
+
+from app.database.models import Document
+from app.database.repositories import HistoryRepository, SettingsRepository
+from app.parser.html_parser import parse_html_document
+from app.retrieval.keyword_retriever import RetrievedCandidate, SearchFilters
+from app.retrieval.query_parser import parse_search_query
+from app.retrieval.snippets import build_highlighted_segments, build_highlighted_snippet
+from app.schemas.api import (
+    RankingExplanationSchema,
+    SearchResponseSchema,
+    SearchResultItemSchema,
+    SnippetSegmentSchema,
+    SuggestItemSchema,
+    SuggestResponseSchema,
+    TermExplanationSchema,
+)
+from app.security.validation import (
+    sanitize_text_input,
+    validate_date_range,
+    validate_domain_filter,
+    validate_language_filter,
+)
+from app.services.container import AppContainer
+
+
+def _sort_timestamp(candidate: RetrievedCandidate) -> datetime:
+    dt = candidate.document.published_at or candidate.document.crawled_at
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+class SearchService:
+    """Orchestrates query parsing, hybrid retrieval, sorting, snippet generation, and history."""
+
+    def __init__(self, container: AppContainer) -> None:
+        self.container = container
+
+    def search(
+        self,
+        *,
+        q: str,
+        mode: str | None = None,
+        page: int = 1,
+        page_size: int | None = None,
+        domain: str | None = None,
+        language: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        sort: str = "relevance",
+        safe_search: str | None = None,
+        explain: bool = True,
+    ) -> SearchResponseSchema:
+        """Execute a search request and return paginated, ranked results with safe snippets."""
+        started = time.perf_counter()
+        validate_date_range(date_from, date_to)
+
+        parsed = parse_search_query(q, self.container.analyzer)
+        effective_domain = validate_domain_filter(domain) or parsed.inline_domain
+        effective_lang = validate_language_filter(language) or parsed.inline_language
+
+        with self.container.db.session() as session:
+            app_settings = SettingsRepository(session).get_or_create(self.container.settings)
+            requested_mode = (mode or app_settings.default_search_mode).lower()
+            resolved_page_size = min(
+                page_size or app_settings.default_page_size, app_settings.max_page_size
+            )
+            resolved_safe_search = safe_search or app_settings.safe_search_mode
+
+            filters = SearchFilters(
+                domain=effective_domain,
+                language=effective_lang,
+                date_from=date_from,
+                date_to=date_to,
+                safe_search=resolved_safe_search,
+            )
+
+            retriever = self.container.build_retriever(app_settings)
+            candidates, effective_mode = retriever.retrieve(
+                session,
+                parsed_query=parsed,
+                filters=filters,
+                mode=requested_mode,
+            )
+
+            if sort == "date":
+                candidates.sort(
+                    key=lambda c: (_sort_timestamp(c), c.score),
+                    reverse=True,
+                )
+
+            total_results = len(candidates)
+            total_pages = (
+                max(1, math.ceil(total_results / resolved_page_size)) if total_results else 0
+            )
+            start_idx = (page - 1) * resolved_page_size
+            page_slice = candidates[start_idx : start_idx + resolved_page_size]
+
+            # Fetch deferred main_text only for the paginated slice returned to the client
+            slice_ids = [cand.document.id for cand in page_slice]
+            main_texts: dict[int, str] = {}
+            if slice_ids:
+                for doc_id_val, text_val in session.execute(
+                    select(Document.id, Document.main_text).where(Document.id.in_(slice_ids))
+                ):
+                    main_texts[int(doc_id_val)] = str(text_val or "")
+
+            highlight_terms = set(parsed.all_positive_terms)
+            results: list[SearchResultItemSchema] = []
+            for cand in page_slice:
+                doc = cand.document
+                title_segs = build_highlighted_segments(
+                    doc.title or doc.url,
+                    highlight_terms=highlight_terms,
+                    prefix_terms=parsed.prefix_terms,
+                    analyzer=self.container.analyzer,
+                )
+                snippet_segs = build_highlighted_snippet(
+                    main_texts.get(doc.id, ""),
+                    doc.meta_description,
+                    highlight_terms=highlight_terms,
+                    prefix_terms=parsed.prefix_terms,
+                    analyzer=self.container.analyzer,
+                )
+                exp = cand.explanation
+                exp_schema = (
+                    RankingExplanationSchema(
+                        mode=exp.mode,
+                        final_score=exp.final_score,
+                        bm25_score=exp.bm25_score,
+                        bm25_k1=exp.bm25_k1,
+                        bm25_b=exp.bm25_b,
+                        term_breakdown=[
+                            TermExplanationSchema(
+                                term=t.term,
+                                term_frequency=t.term_frequency,
+                                title_frequency=t.title_frequency,
+                                headings_frequency=t.headings_frequency,
+                                document_frequency=t.document_frequency,
+                                idf=t.idf,
+                                bm25_component=t.bm25_component,
+                            )
+                            for t in exp.term_breakdown
+                        ],
+                        semantic_similarity=exp.semantic_similarity,
+                        rrf_keyword_rank=exp.rrf_keyword_rank,
+                        rrf_semantic_rank=exp.rrf_semantic_rank,
+                        rrf_score=exp.rrf_score,
+                        title_match_ratio=exp.title_match_ratio,
+                        headings_match_ratio=exp.headings_match_ratio,
+                        exact_phrase_match=exp.exact_phrase_match,
+                        freshness_score=exp.freshness_score,
+                        domain_boost=exp.domain_boost,
+                        query_coverage_ratio=exp.query_coverage_ratio,
+                        signals_summary=list(exp.signals_summary),
+                    )
+                    if explain
+                    else None
+                )
+                results.append(
+                    SearchResultItemSchema(
+                        document_id=doc.id,
+                        url=doc.url,
+                        normalized_url=doc.normalized_url,
+                        canonical_url=doc.canonical_url,
+                        domain=cand.domain_host,
+                        title=doc.title or doc.url,
+                        title_segments=[
+                            SnippetSegmentSchema(text=s.text, highlighted=s.highlighted)
+                            for s in title_segs
+                        ],
+                        snippet_segments=[
+                            SnippetSegmentSchema(text=s.text, highlighted=s.highlighted)
+                            for s in snippet_segs
+                        ],
+                        meta_description=doc.meta_description,
+                        language=doc.language,
+                        author=doc.author,
+                        published_at=doc.published_at,
+                        crawled_at=doc.crawled_at,
+                        word_count=doc.word_count,
+                        score=cand.score,
+                        explanation=exp_schema,
+                    )
+                )
+
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+
+            if parsed.raw_query:
+                HistoryRepository(session).record_search(
+                    query_text=parsed.raw_query,
+                    normalized_query=parsed.normalized_query or parsed.raw_query.lower(),
+                    mode=effective_mode,
+                    result_count=total_results,
+                    duration_ms=duration_ms,
+                    filters={
+                        "domain": effective_domain,
+                        "language": effective_lang,
+                        "date_from": date_from.isoformat() if date_from else None,
+                        "date_to": date_to.isoformat() if date_to else None,
+                        "sort": sort,
+                        "safe_search": resolved_safe_search,
+                    },
+                    store_history=self.container.settings.store_search_history,
+                )
+
+        return SearchResponseSchema(
+            query=parsed.raw_query,
+            normalized_query=parsed.normalized_query,
+            requested_mode=requested_mode,
+            effective_mode=effective_mode,
+            total_results=total_results,
+            page=page,
+            page_size=resolved_page_size,
+            total_pages=total_pages,
+            duration_ms=duration_ms,
+            results=results,
+        )
+
+    def suggest(self, *, q: str, limit: int = 8) -> SuggestResponseSchema:
+        """Suggest completions from local query history and indexed vocabulary terms."""
+        cleaned = sanitize_text_input(q, max_length=128)
+        if not cleaned:
+            return SuggestResponseSchema(query="", suggestions=[])
+
+        suggestions: list[SuggestItemSchema] = []
+        seen: set[str] = set()
+        with self.container.db.session() as session:
+            for item in HistoryRepository(session).suggest_from_history(cleaned, limit=limit):
+                key = item.lower()
+                if key not in seen:
+                    seen.add(key)
+                    suggestions.append(SuggestItemSchema(text=item, source="history"))
+
+            remaining = max(0, limit - len(suggestions))
+            if remaining > 0:
+                last_word = cleaned.split()[-1]
+                prefix_base = " ".join(cleaned.split()[:-1])
+                surface_terms = self.container.fts_index.suggest_surface_terms(
+                    session, last_word, limit=remaining * 2
+                )
+                vocab_terms = (
+                    surface_terms
+                    if len(surface_terms) >= remaining
+                    else list(
+                        dict.fromkeys(
+                            [
+                                *surface_terms,
+                                *self.container.inverted_index.suggest_terms(
+                                    session, last_word, limit=remaining * 2
+                                ),
+                            ]
+                        )
+                    )
+                )
+                for term in vocab_terms:
+                    candidate = f"{prefix_base} {term}".strip() if prefix_base else term
+                    key = candidate.lower()
+                    if key not in seen:
+                        seen.add(key)
+                        suggestions.append(SuggestItemSchema(text=candidate, source="vocabulary"))
+                        if len(suggestions) >= limit:
+                            break
+
+        return SuggestResponseSchema(query=cleaned, suggestions=suggestions[:limit])
+
+
+class CrawlService:
+    """Orchestrates crawl job creation, synchronous/background execution, and document ingestion."""
+
+    def __init__(self, container: AppContainer) -> None:
+        self.container = container
+
+    async def execute_job(self, job_id: int) -> None:
+        """Run a crawl job end-to-end: fetch -> parse -> deduplicate -> index -> optional embed."""
+        import json
+
+        from app.crawler.policies import CrawlPolicy
+        from app.crawler.scheduler import CrawlerEngine
+        from app.database.repositories import CrawlJobRepository
+
+        with self.container.db.session() as session:
+            job = CrawlJobRepository(session).get_job(job_id)
+            if job is None:
+                raise ValueError(f"CrawlJob {job_id} not found")
+            allowed_domains = frozenset(json.loads(job.allowed_domains_json))
+            blocked_domains = frozenset(json.loads(job.blocked_domains_json))
+            max_depth = job.max_depth
+            max_pages = job.max_pages
+
+        policy = CrawlPolicy(
+            max_depth=max_depth,
+            max_pages=max_pages,
+            allowed_domains=allowed_domains,
+            blocked_domains=blocked_domains,
+            default_delay_seconds=self.container.settings.crawler_default_delay_seconds,
+            respect_robots=self.container.settings.crawler_respect_robots,
+            allow_loopback_in_tests=self.container.settings.crawler_allow_loopback_in_tests,
+            max_concurrency=self.container.settings.crawler_max_concurrency,
+            max_per_domain_concurrency=self.container.settings.crawler_max_per_domain_concurrency,
+            timeout_seconds=self.container.settings.crawler_timeout_seconds,
+            max_redirects=self.container.settings.crawler_max_redirects,
+            max_response_bytes=self.container.settings.crawler_max_response_bytes,
+            max_retries=self.container.settings.crawler_max_retries,
+        )
+
+        engine = CrawlerEngine(
+            db=self.container.db,
+            user_agent=self.container.settings.crawler_user_agent,
+            policy=policy,
+            resolver=self.container.crawler_resolver,
+            transport=self.container.crawler_transport,
+        )
+
+        def _ingest_sync(fetch_result: object, domain_id: int) -> list[str]:
+            from app.crawler.fetcher import FetchResult
+
+            assert isinstance(fetch_result, FetchResult)
+            parsed = parse_html_document(fetch_result.html, base_url=fetch_result.final_url)
+            with self.container.db.session() as session:
+                doc = self.container.document_indexer.index_parsed_page(
+                    session,
+                    parsed,
+                    http_status=fetch_result.status_code,
+                    domain_id=domain_id,
+                )
+                emb_status = self.container.model_manager.status()
+                if emb_status.enabled and emb_status.available:
+                    updated_emb = self.container.embedding_generator.ensure_document_embedding(
+                        session, doc
+                    )
+                    if updated_emb:
+                        self.container.vector_store.invalidate_cache()
+            return list(parsed.links)
+
+        async def _on_page_fetched(fetch_result: object, domain_id: int) -> list[str]:
+            return await asyncio.to_thread(_ingest_sync, fetch_result, domain_id)
+
+        await engine.run_job(job_id, _on_page_fetched)

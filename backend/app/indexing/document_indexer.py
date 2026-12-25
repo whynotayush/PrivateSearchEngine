@@ -1,0 +1,146 @@
+"""Transactional document persistence, deduplication check, and dual-index synchronization."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+from sqlalchemy import delete, update
+from sqlalchemy.orm import Session
+
+from app.crawler.url_normalizer import extract_host, normalize_url
+from app.database.models import Document, DocumentEmbedding, Domain
+from app.database.repositories import DocumentRepository, DomainRepository
+from app.embeddings.vector_store import VectorStore
+from app.indexing.fts_index import SQLiteFTS5Index
+from app.indexing.inverted_index import CustomInvertedIndex
+from app.parser.deduplication import is_near_duplicate
+from app.parser.html_parser import ParsedPage
+
+
+class DocumentIndexer:
+    """Persists parsed pages with duplicate detection and keeps custom + FTS5 indexes synced."""
+
+    def __init__(
+        self,
+        *,
+        inverted_index: CustomInvertedIndex,
+        fts_index: SQLiteFTS5Index,
+        vector_store: VectorStore | None = None,
+        simhash_max_distance: int = 5,
+    ) -> None:
+        self.inverted_index = inverted_index
+        self.fts_index = fts_index
+        self.vector_store = vector_store
+        self.simhash_max_distance = simhash_max_distance
+
+    def index_parsed_page(
+        self,
+        session: Session,
+        page: ParsedPage,
+        *,
+        http_status: int = 200,
+        domain_id: int | None = None,
+    ) -> Document:
+        """Persist or update a parsed webpage and index it if non-duplicate."""
+        doc_repo = DocumentRepository(session)
+        domain_repo = DomainRepository(session)
+
+        norm_url = normalize_url(page.url)
+        host = extract_host(norm_url)
+        domain: Domain | None = session.get(Domain, domain_id) if domain_id is not None else None
+        if domain is None or domain.host != host:
+            domain = domain_repo.get_or_create(host)
+
+        existing = doc_repo.get_by_normalized_url(norm_url)
+        now = datetime.now(UTC)
+
+        # Check exact content-hash or near-duplicate SimHash against other canonical docs
+        duplicate_of_id: int | None = None
+        exact_match = doc_repo.find_by_content_hash(page.content_hash)
+        if exact_match is not None and (existing is None or exact_match.id != existing.id):
+            duplicate_of_id = exact_match.id
+        else:
+            exclude_id = existing.id if existing is not None else None
+            for cand_id, cand_simhash in doc_repo.list_canonical_simhashes(
+                exclude_doc_id=exclude_id
+            ):
+                if is_near_duplicate(
+                    page.simhash, cand_simhash, max_distance=self.simhash_max_distance
+                ):
+                    duplicate_of_id = cand_id
+                    break
+
+        headings_serialized = json.dumps(
+            [{"level": h.level, "text": h.text} for h in page.headings], ensure_ascii=False
+        )
+
+        if existing is None:
+            doc = Document(
+                url=page.url,
+                normalized_url=norm_url,
+                canonical_url=page.canonical_url,
+                domain_id=domain.id,
+                title=page.title,
+                meta_description=page.meta_description,
+                main_text=page.main_text,
+                headings_json=headings_serialized,
+                headings_text=page.headings_text,
+                language=page.language,
+                author=page.author,
+                published_at=page.published_at,
+                http_status=http_status,
+                content_hash=page.content_hash,
+                simhash=page.simhash,
+                is_duplicate_of_id=duplicate_of_id,
+                word_count=page.word_count,
+                crawled_at=now,
+                indexed_at=now,
+            )
+            doc_repo.upsert(doc)
+            if duplicate_of_id is None:
+                domain.doc_count += 1
+        else:
+            was_canonical = existing.is_duplicate_of_id is None
+            existing.url = page.url
+            existing.canonical_url = page.canonical_url
+            existing.title = page.title
+            existing.meta_description = page.meta_description
+            existing.main_text = page.main_text
+            existing.headings_json = headings_serialized
+            existing.headings_text = page.headings_text
+            existing.language = page.language
+            existing.author = page.author
+            existing.published_at = page.published_at
+            existing.http_status = http_status
+            existing.content_hash = page.content_hash
+            existing.simhash = page.simhash
+            existing.is_duplicate_of_id = duplicate_of_id
+            existing.word_count = page.word_count
+            existing.crawled_at = now
+            existing.indexed_at = now
+            doc = existing
+            if was_canonical and duplicate_of_id is not None:
+                if domain.doc_count > 0:
+                    domain.doc_count -= 1
+                session.execute(
+                    update(Document)
+                    .where(Document.is_duplicate_of_id == doc.id)
+                    .values(is_duplicate_of_id=duplicate_of_id)
+                )
+            elif not was_canonical and duplicate_of_id is None:
+                domain.doc_count += 1
+
+        domain.last_crawled_at = now
+        if duplicate_of_id is not None and existing is not None:
+            session.execute(
+                delete(DocumentEmbedding).where(DocumentEmbedding.document_id == doc.id)
+            )
+            if self.vector_store is not None:
+                self.vector_store.invalidate_cache()
+        session.flush()
+
+        self.inverted_index.index_document(session, doc)
+        self.fts_index.index_document(session, doc)
+        session.flush()
+        return doc

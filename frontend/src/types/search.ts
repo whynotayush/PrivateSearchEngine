@@ -1,0 +1,215 @@
+export type SearchMode = 'keyword' | 'semantic' | 'hybrid';
+export type SortOrder = 'relevance' | 'date';
+export type SafeSearchMode = 'off' | 'moderate' | 'strict';
+
+export interface SnippetSegment {
+  text: string;
+  highlighted: boolean;
+}
+
+export interface TermExplanation {
+  term: string;
+  term_frequency: number;
+  title_frequency: number;
+  headings_frequency: number;
+  document_frequency: number;
+  idf: number;
+  bm25_component: number;
+}
+
+export interface RankingExplanation {
+  mode: string;
+  final_score: number;
+  bm25_score: number;
+  bm25_k1: number;
+  bm25_b: number;
+  term_breakdown: TermExplanation[];
+  semantic_similarity: number | null;
+  rrf_keyword_rank: number | null;
+  rrf_semantic_rank: number | null;
+  rrf_score: number | null;
+  title_match_ratio: number;
+  headings_match_ratio: number;
+  exact_phrase_match: boolean;
+  freshness_score: number;
+  domain_boost: number;
+  query_coverage_ratio: number;
+  signals_summary: string[];
+}
+
+export interface SearchResultItem {
+  document_id: number;
+  url: string;
+  normalized_url: string;
+  canonical_url: string | null;
+  domain: string;
+  title: string;
+  title_segments: SnippetSegment[];
+  snippet_segments: SnippetSegment[];
+  meta_description: string;
+  language: string | null;
+  author: string | null;
+  published_at: string | null;
+  crawled_at: string;
+  word_count: number;
+  score: number;
+  explanation: RankingExplanation | null;
+}
+
+export interface SearchResponse {
+  query: string;
+  normalized_query: string;
+  requested_mode: string;
+  effective_mode: string;
+  total_results: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  duration_ms: number;
+  results: SearchResultItem[];
+}
+
+export interface SuggestItem {
+  text: string;
+  source: 'history' | 'vocabulary';
+}
+
+export interface SuggestResponse {
+  query: string;
+  suggestions: SuggestItem[];
+}
+
+export interface DocumentDetail {
+  id: number;
+  url: string;
+  normalized_url: string;
+  canonical_url: string | null;
+  domain: string;
+  title: string;
+  meta_description: string;
+  main_text: string;
+  headings: Array<{ level: number; text: string }>;
+  language: string | null;
+  author: string | null;
+  published_at: string | null;
+  http_status: number;
+  word_count: number;
+  token_count: number;
+  is_duplicate_of_id: number | null;
+  crawled_at: string;
+  indexed_at: string | null;
+}
+
+export interface HealthResponse {
+  status: 'ok' | 'degraded';
+  app_name: string;
+  version: string;
+  database_ok: boolean;
+  indexed_documents: number;
+  embeddings_enabled: boolean;
+  embeddings_available: boolean;
+  embedding_model: string | null;
+}
+
+export interface StatsResponse {
+  total_documents: number;
+  total_tokens: number;
+  avg_doc_length: number;
+  vocabulary_size: number;
+  fts5_documents: number;
+  embeddings_enabled: boolean;
+  embeddings_available: boolean;
+  embedding_model_name: string | null;
+  top_domains: Array<{
+    host: string;
+    doc_count: number;
+    crawl_delay_seconds: number | null;
+    last_crawled_at: string | null;
+  }>;
+}
+
+export interface ApplicationSettings {
+  default_search_mode: SearchMode;
+  default_page_size: number;
+  max_page_size: number;
+  bm25_k1: number;
+  bm25_b: number;
+  rrf_k: number;
+  keyword_weight: number;
+  semantic_weight: number;
+  freshness_weight: number;
+  safe_search_mode: SafeSearchMode;
+  history_retention_days: number;
+  embeddings_enabled: boolean;
+  embeddings_available: boolean;
+  embedding_model_name: string;
+}
+
+export interface HistoryEntry {
+  id: number;
+  query_text: string;
+  mode: string;
+  result_count: number;
+  created_at: string;
+}
+
+export interface CrawlAttempt {
+  id: number;
+  url: string;
+  normalized_url: string;
+  depth: number;
+  status: string;
+  http_status: number | null;
+  content_type: string | null;
+  content_length: number | null;
+  redirect_url: string | null;
+  error_message: string | null;
+  duration_ms: number | null;
+  attempted_at: string;
+}
+
+export interface CrawlJob {
+  id: number;
+  seed_urls: string[];
+  status: string;
+  max_depth: number;
+  max_pages: number;
+  allowed_domains: string[];
+  blocked_domains: string[];
+  pages_discovered: number;
+  pages_crawled: number;
+  pages_indexed: number;
+  pages_failed: number;
+  error_summary: string | null;
+  stop_requested: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  attempts: CrawlAttempt[];
+}
+
+export interface IndexVerifyResponse {
+  ok: boolean;
+  total_documents: number;
+  metadata_documents: number;
+  avg_doc_length: number;
+  metadata_avg_doc_length: number;
+  vocabulary_terms: number;
+  postings_count: number;
+  fts5_documents: number;
+  issues: string[];
+}
+
+export interface SearchQueryParams {
+  q: string;
+  mode?: SearchMode;
+  page?: number;
+  page_size?: number;
+  domain?: string;
+  language?: string;
+  date_from?: string;
+  date_to?: string;
+  sort?: SortOrder;
+  safe_search?: SafeSearchMode;
+  explain?: boolean;
+}

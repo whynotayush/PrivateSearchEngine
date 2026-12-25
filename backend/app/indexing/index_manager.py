@@ -1,0 +1,107 @@
+"""High-level index lifecycle manager coordinating rebuilds, stats, and verification."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from app.database.models import Document
+from app.database.repositories import DocumentRepository, IndexMetadataRepository
+from app.embeddings.vector_store import VectorStore
+from app.indexing.fts_index import SQLiteFTS5Index
+from app.indexing.inverted_index import CorpusStats, CustomInvertedIndex, IntegrityReport
+
+
+class IndexManager:
+    """Manages custom inverted index, SQLite FTS5, and vector store synchronization."""
+
+    def __init__(
+        self,
+        *,
+        inverted_index: CustomInvertedIndex,
+        fts_index: SQLiteFTS5Index,
+        vector_store: VectorStore | None = None,
+    ) -> None:
+        self.inverted_index = inverted_index
+        self.fts_index = fts_index
+        self.vector_store = vector_store
+
+    def rebuild_all(self, session: Session) -> CorpusStats:
+        """Rebuild both custom inverted index and SQLite FTS5 from canonical documents."""
+        self.inverted_index.rebuild(session)
+        self.fts_index.rebuild(session)
+        IndexMetadataRepository(session).set_value("last_rebuild_at", datetime.now(UTC).isoformat())
+        if self.vector_store is not None:
+            self.vector_store.invalidate_cache()
+        return self.inverted_index.get_corpus_stats(session)
+
+    def delete_document(self, session: Session, document_id: int) -> bool:
+        """Delete a document, promote earliest child duplicate if any, and clean up indexes."""
+        repo = DocumentRepository(session)
+        doc = repo.get_by_id(document_id)
+        if doc is None:
+            return False
+
+        child_duplicates = list(
+            session.scalars(
+                select(Document)
+                .where(Document.is_duplicate_of_id == document_id)
+                .order_by(Document.id.asc())
+            )
+        )
+        promoted: Document | None = None
+        if child_duplicates:
+            promoted = child_duplicates[0]
+            promoted.is_duplicate_of_id = None
+            if promoted.domain is not None:
+                promoted.domain.doc_count += 1
+            for extra_dup in child_duplicates[1:]:
+                extra_dup.is_duplicate_of_id = promoted.id
+            session.flush()
+
+        self.inverted_index.delete_document(session, document_id)
+        self.fts_index.delete_document(session, document_id)
+        repo.delete_document(doc)
+
+        if promoted is not None:
+            self.inverted_index.index_document(session, promoted)
+            self.fts_index.index_document(session, promoted)
+        else:
+            self.inverted_index.refresh_corpus_metadata(session)
+
+        if self.vector_store is not None:
+            self.vector_store.invalidate_cache()
+        return True
+
+    def verify_integrity(self, session: Session) -> tuple[IntegrityReport, int]:
+        """Verify custom inverted index invariants and FTS5 ID-set parity."""
+        report = self.inverted_index.verify_integrity(session)
+        fts_ids = {int(row[0]) for row in session.execute(text("SELECT doc_id FROM documents_fts"))}
+        canonical_ids = {
+            int(doc_id)
+            for doc_id in session.scalars(
+                select(Document.id).where(Document.is_duplicate_of_id.is_(None))
+            )
+        }
+        fts_count = len(fts_ids)
+        extra_issues: list[str] = []
+        if fts_count != report.total_documents:
+            extra_issues.append(f"FTS5 row count {fts_count} != documents {report.total_documents}")
+        if fts_ids != canonical_ids:
+            missing = len(canonical_ids - fts_ids)
+            stale = len(fts_ids - canonical_ids)
+            extra_issues.append(f"FTS5 ID set mismatch (missing={missing}, stale={stale})")
+        if extra_issues:
+            report = IntegrityReport(
+                ok=False,
+                total_documents=report.total_documents,
+                metadata_documents=report.metadata_documents,
+                avg_doc_length=report.avg_doc_length,
+                metadata_avg_doc_length=report.metadata_avg_doc_length,
+                vocabulary_terms=report.vocabulary_terms,
+                postings_count=report.postings_count,
+                issues=(*report.issues, *extra_issues),
+            )
+        return report, fts_count
