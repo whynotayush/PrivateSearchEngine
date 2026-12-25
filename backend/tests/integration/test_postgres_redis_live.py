@@ -55,6 +55,7 @@ def test_live_postgres_pgvector_fts_and_skip_locked_queue(pg_session: Session) -
         main_text="PostgreSQL combines full-text tsvector ranking with pgvector cosine distance.",
         language="en",
         http_status=200,
+        content_hash="0" * 64,
     )
     pg_session.add(doc)
     pg_session.flush()
