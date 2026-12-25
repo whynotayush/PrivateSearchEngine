@@ -1,5 +1,9 @@
 # Private Search Engine
 
+[![CI](https://github.com/whynotayush/PrivateSearchEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/whynotayush/PrivateSearchEngine/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/whynotayush/PrivateSearchEngine)](https://github.com/whynotayush/PrivateSearchEngine/releases)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+
 **Private Search Engine** is an independent, privacy-first web search and information retrieval system written from scratch with Python (FastAPI, SQLAlchemy, SQLite FTS5 + custom inverted index) and React + TypeScript.
 
 It does **not** depend on Google, Bing, SerpAPI, Tavily, or any external search API.

@@ -16,9 +16,9 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -51,13 +51,13 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "pnpm"
@@ -86,22 +86,64 @@ jobs:
   secret-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Run Gitleaks secret scanner
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build backend container image
         run: docker build -t private-search-backend:ci ./backend
 
       - name: Build frontend container image
         run: docker build -t private-search-frontend:ci ./frontend
+
+      - name: Smoke-test backend and frontend containers
+        run: |
+          docker network create pse-ci
+          docker run -d --name backend --network pse-ci \
+            -e PSE_ADMIN_API_KEY="ci-smoke-token-12345" \
+            -p 127.0.0.1:8000:8000 \
+            private-search-backend:ci
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/api/v1/health | grep -q '"database_ok":true'; then
+              echo "Backend container healthy"
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/api/v1/health | grep -q '"database_ok":true'
+          UNAUTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8000/api/v1/index/rebuild)
+          test "$UNAUTH_STATUS" = "401" -o "$UNAUTH_STATUS" = "403"
+
+          docker run -d --name frontend --network pse-ci \
+            -p 127.0.0.1:4173:4173 \
+            private-search-frontend:ci
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:4173/ >/dev/null; then
+              echo "Frontend container healthy"
+              break
+            fi
+            sleep 1
+          done
+          HEADERS=$(curl -sI http://127.0.0.1:4173/)
+          echo "$HEADERS" | grep -iq '^content-security-policy:'
+          echo "$HEADERS" | grep -iq '^permissions-policy:'
+          curl -sf http://127.0.0.1:4173/api/v1/health | grep -q '"database_ok":true'
+          echo "Nginx -> Backend proxy verified"
+
+      - name: Dump logs and clean up containers
+        if: always()
+        run: |
+          docker logs backend || true
+          docker logs frontend || true
+          docker rm -f frontend backend || true
+          docker network rm pse-ci || true
