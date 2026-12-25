@@ -80,7 +80,7 @@ def _parse_retry_after(header_value: str | None, default_delay: float = 2.0) -> 
     return min(max(0.5, delta), 30.0)
 
 
-def _detect_charset(response: httpx.Response, body: bytes) -> str:
+def _detect_charset(response: httpx.Response, body: bytes | bytearray) -> str:
     """Detect response encoding from Content-Type header, HTML meta charset, or UTF-8 fallback."""
     header_charset = response.charset_encoding
     if header_charset:

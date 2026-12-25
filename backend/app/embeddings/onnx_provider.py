@@ -6,6 +6,7 @@ import logging
 import threading
 import unicodedata
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -193,12 +194,13 @@ class ONNXTransformerEmbeddingProvider:
                 return False
 
             try:
-                import onnxruntime as ort
+                import onnxruntime
 
+                ort_mod: Any = onnxruntime
                 tokenizer = WordPieceTokenizer.from_vocab_file(
                     vocab_file, max_length=self.max_length
                 )
-                session = ort.InferenceSession(  # type: ignore[attr-defined]
+                session = ort_mod.InferenceSession(
                     str(model_file),
                     providers=["CPUExecutionProvider"],
                 )
