@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-const extDir = path.resolve('extension');
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const extDir = path.join(repoRoot, 'extension');
 const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
 
 if (manifest.manifest_version !== 3) {
@@ -25,6 +27,6 @@ for (const jsFile of ['popup.js', 'options.js']) {
   // Syntax check without executing browser globals
   new vm.Script(src, { filename: jsFile });
 }
-const swSrc = fs.readFileSync(path.resolve('frontend/public/sw.js'), 'utf8');
+const swSrc = fs.readFileSync(path.join(repoRoot, 'frontend/public/sw.js'), 'utf8');
 new vm.Script(swSrc, { filename: 'sw.js' });
 console.log('EXTENSION_AND_SW_VALID_OK');
