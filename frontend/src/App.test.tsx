@@ -181,9 +181,11 @@ describe('App search workflow', () => {
     expect(domFacetBtn).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('button', { name: '+ pagerank' })).toBeInTheDocument();
 
-    // Keyboard navigation: 'j' highlights first result card
-    fireEvent.keyDown(window, { key: 'j' });
-    expect(document.querySelector('[data-focused="true"]')).not.toBeNull();
+    // Keyboard navigation: 'j' highlights first result card (wait for passive keydown effect)
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: 'j' });
+      expect(document.querySelector('[data-focused="true"]')).not.toBeNull();
+    });
 
     const whyButton = screen.getByRole('button', { name: /why ranked/i });
     fireEvent.click(whyButton);
