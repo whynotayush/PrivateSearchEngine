@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -23,6 +24,9 @@ def get_url() -> str:
     configured = config.get_main_option("sqlalchemy.url")
     if configured:
         return configured
+    env_url = os.getenv("PSE_DATABASE_URL", "").strip()
+    if env_url:
+        return env_url
     return get_settings().database_url
 
 

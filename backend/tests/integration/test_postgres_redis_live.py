@@ -37,6 +37,7 @@ def pg_session() -> Generator[Session, None, None]:
     os.environ["PSE_DATABASE_URL"] = PG_URL
     try:
         cfg = Config("alembic.ini")
+        cfg.set_main_option("sqlalchemy.url", PG_URL.replace("%", "%%"))
         command.upgrade(cfg, "head")
     finally:
         if prev is None:
