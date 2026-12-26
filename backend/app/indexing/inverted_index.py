@@ -106,9 +106,12 @@ class CustomInvertedIndex:
             self.refresh_corpus_metadata(session)
             return
 
-        body_pairs = self.analyzer.tokenize_with_raw_positions(document.main_text)
-        title_tokens = self.analyzer.tokenize(document.title)
-        headings_tokens = self.analyzer.tokenize(document.headings_text)
+        doc_lang = document.language
+        body_pairs = self.analyzer.tokenize_with_raw_positions(
+            document.main_text, language=doc_lang
+        )
+        title_tokens = self.analyzer.tokenize(document.title, language=doc_lang)
+        headings_tokens = self.analyzer.tokenize(document.headings_text, language=doc_lang)
 
         document.token_count = len(body_pairs)
         document.title_token_count = len(title_tokens)
@@ -197,9 +200,10 @@ class CustomInvertedIndex:
         doc_term_rows: list[tuple[int, str, int, int, int, str]] = []
 
         for doc in docs:
-            body_pairs = self.analyzer.tokenize_with_raw_positions(doc.main_text)
-            title_tokens = self.analyzer.tokenize(doc.title)
-            headings_tokens = self.analyzer.tokenize(doc.headings_text)
+            doc_lang = doc.language
+            body_pairs = self.analyzer.tokenize_with_raw_positions(doc.main_text, language=doc_lang)
+            title_tokens = self.analyzer.tokenize(doc.title, language=doc_lang)
+            headings_tokens = self.analyzer.tokenize(doc.headings_text, language=doc_lang)
 
             doc.token_count = len(body_pairs)
             doc.title_token_count = len(title_tokens)

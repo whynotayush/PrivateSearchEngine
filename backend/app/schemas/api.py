@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -12,6 +12,9 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     app_name: str
     version: str
+    deployment_mode: str = "local"
+    queue_backend: str = "sqlite"
+    database_dialect: str = "sqlite"
     database_ok: bool
     indexed_documents: int
     embeddings_enabled: bool
@@ -70,6 +73,12 @@ class SearchResultItemSchema(BaseModel):
     meta_description: str
     language: str | None = None
     author: str | None = None
+    publisher: str | None = None
+    doc_type: str = "web"
+    file_type: str | None = None
+    programming_lang: str | None = None
+    source_id: int | None = None
+    collection_id: int | None = None
     published_at: datetime | None = None
     crawled_at: datetime
     word_count: int
@@ -99,6 +108,9 @@ class SearchResponseSchema(BaseModel):
     normalized_query: str
     requested_mode: str
     effective_mode: str
+    vertical: str = "all"
+    private_mode: bool = False
+    cached: bool = False
     total_results: int
     collapsed_count: int = 0
     page: int
@@ -110,6 +122,26 @@ class SearchResponseSchema(BaseModel):
     related_queries: list[str] = Field(default_factory=list)
     facets: SearchFacetsSchema = Field(default_factory=SearchFacetsSchema)
     results: list[SearchResultItemSchema]
+
+
+class SearchPostRequestSchema(BaseModel):
+    q: str = Field(..., min_length=1, max_length=512)
+    mode: Literal["keyword", "semantic", "hybrid"] | None = None
+    vertical: Literal["all", "web", "news", "documents", "bookmarks", "docs"] = "all"
+    collection_id: int | None = Field(default=None, ge=1)
+    source_id: int | None = Field(default=None, ge=1)
+    file_type: str | None = Field(default=None, max_length=32)
+    page: int = Field(default=1, ge=1, le=500)
+    page_size: int | None = Field(default=None, ge=1, le=100)
+    domain: str | None = Field(default=None, max_length=255)
+    language: str | None = Field(default=None, max_length=32)
+    date_from: date | None = None
+    date_to: date | None = None
+    sort: Literal["relevance", "date"] | None = None
+    safe_search: Literal["off", "moderate", "strict"] | None = None
+    max_per_domain: int = Field(default=0, ge=0, le=10)
+    explain: bool = True
+    private_mode: bool = True
 
 
 class SuggestItemSchema(BaseModel):
@@ -139,11 +171,19 @@ class DocumentDetailSchema(BaseModel):
     headings: list[DocumentHeadingSchema]
     language: str | None = None
     author: str | None = None
+    publisher: str | None = None
+    doc_type: str = "web"
+    file_type: str | None = None
+    programming_lang: str | None = None
+    source_id: int | None = None
+    collection_id: int | None = None
+    content_hash: str = ""
     published_at: datetime | None = None
     http_status: int
     word_count: int
     token_count: int
     is_duplicate_of_id: int | None = None
+    is_cached_extract: bool = True
     crawled_at: datetime
     indexed_at: datetime | None = None
 
@@ -199,6 +239,8 @@ class SettingsResponseSchema(BaseModel):
     reranker_top_k: int = 20
     safe_search_mode: Literal["off", "moderate", "strict"]
     history_retention_days: int
+    store_search_history: bool = False
+    offline_cache_enabled: bool = False
     embeddings_enabled: bool
     embeddings_available: bool
     embedding_model_name: str
@@ -220,6 +262,8 @@ class SettingsUpdateSchema(BaseModel):
     reranker_top_k: int | None = Field(default=None, ge=2, le=100)
     safe_search_mode: Literal["off", "moderate", "strict"] | None = None
     history_retention_days: int | None = Field(default=None, ge=0, le=3650)
+    store_search_history: bool | None = None
+    offline_cache_enabled: bool | None = None
     embeddings_enabled: bool | None = None
     embedding_model_name: str | None = Field(default=None, min_length=1, max_length=255)
 
@@ -240,6 +284,7 @@ class CrawlJobCreateSchema(BaseModel):
     max_pages: int = Field(default=15, ge=1, le=500)
     allowed_domains: list[str] = Field(default_factory=list, max_length=50)
     blocked_domains: list[str] = Field(default_factory=list, max_length=50)
+    collection_id: int | None = Field(default=None, ge=1)
     run_immediately: bool = False
 
 
@@ -272,6 +317,10 @@ class CrawlJobResponseSchema(BaseModel):
     pages_failed: int
     error_summary: str | None = None
     stop_requested: bool
+    paused: bool = False
+    worker_id: str | None = None
+    heartbeat_at: datetime | None = None
+    collection_id: int | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
     created_at: datetime
@@ -318,7 +367,26 @@ class BackupResponseSchema(BaseModel):
     filename: str
     size_bytes: int
     sha256: str
+    verified: bool = False
+    integrity_note: str = ""
     created_at: datetime
+
+
+class BackupVerifyRequestSchema(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255)
+
+
+class BackupRestoreRequestSchema(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255)
+    confirmation_token: str = Field(..., min_length=1, max_length=128)
+
+
+class BackupRestoreResponseSchema(BaseModel):
+    staged_path: str
+    source_filename: str
+    sha256: str
+    integrity_ok: bool
+    message: str
 
 
 class AuditLogEntrySchema(BaseModel):
@@ -329,3 +397,38 @@ class AuditLogEntrySchema(BaseModel):
     status: str
     detail: str
     created_at: datetime
+
+
+class QueueItemSchema(BaseModel):
+    id: int
+    crawl_job_id: int | None = None
+    url: str
+    domain_host: str
+    status: str
+    attempts: int
+    max_attempts: int
+    worker_id: str | None = None
+    last_error: str | None = None
+    available_at: datetime | None = None
+    claimed_at: datetime | None = None
+    heartbeat_at: datetime | None = None
+    finished_at: datetime | None = None
+    created_at: datetime
+
+
+class QueueSnapshotSchema(BaseModel):
+    backend: str
+    pending: int
+    claimed: int
+    done: int
+    dead_letter: int
+    items: list[QueueItemSchema] = Field(default_factory=list)
+
+
+class WorkerHeartbeatSchema(BaseModel):
+    worker_id: str
+    hostname: str
+    queue_backend: str
+    active_jobs: int
+    status: str
+    last_heartbeat_at: datetime

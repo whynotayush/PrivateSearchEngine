@@ -116,12 +116,15 @@ class DocumentRepository:
 
     def delete_document(self, document: Document) -> None:
         domain = document.domain
-        self.session.execute(
-            text("DELETE FROM documents_fts WHERE doc_id = :doc_id"),
-            {"doc_id": document.id},
-        )
+        was_canonical = document.is_duplicate_of_id is None
+        bind = self.session.get_bind()
+        if bind is not None and bind.dialect.name == "sqlite":
+            self.session.execute(
+                text("DELETE FROM documents_fts WHERE doc_id = :doc_id"),
+                {"doc_id": document.id},
+            )
         self.session.delete(document)
-        if domain is not None and domain.doc_count > 0:
+        if was_canonical and domain is not None and domain.doc_count > 0:
             domain.doc_count -= 1
         self.session.flush()
 
@@ -139,14 +142,18 @@ class CrawlJobRepository:
         max_pages: int,
         allowed_domains: list[str],
         blocked_domains: list[str],
+        *,
+        collection_id: int | None = None,
+        status: str = "pending",
     ) -> CrawlJob:
         job = CrawlJob(
             seed_urls_json=json.dumps(seed_urls),
-            status="pending",
+            status=status,
             max_depth=max_depth,
             max_pages=max_pages,
             allowed_domains_json=json.dumps([d.lower() for d in allowed_domains]),
             blocked_domains_json=json.dumps([d.lower() for d in blocked_domains]),
+            collection_id=collection_id,
         )
         self.session.add(job)
         self.session.flush()
@@ -177,11 +184,35 @@ class CrawlJobRepository:
         job = self.get_job(job_id)
         if job is None:
             return None
+        if job.status in {"completed", "completed_with_errors", "failed", "stopped", "cancelled"}:
+            return job
         job.stop_requested = True
-        if job.status == "pending":
-            job.status = "stopped"
+        if job.status in {"pending", "queued", "paused"}:
+            job.status = "cancelled" if job.status == "paused" else "stopped"
             job.finished_at = _utc_now()
+        else:
+            job.status = "cancellation_requested"
         self.session.flush()
+        return job
+
+    def pause_job(self, job_id: int) -> CrawlJob | None:
+        job = self.get_job(job_id)
+        if job is None:
+            return None
+        if job.status in {"pending", "queued", "running"}:
+            job.paused = True
+            job.status = "paused"
+            self.session.flush()
+        return job
+
+    def resume_job(self, job_id: int) -> CrawlJob | None:
+        job = self.get_job(job_id)
+        if job is None:
+            return None
+        if job.status == "paused":
+            job.paused = False
+            job.status = "queued"
+            self.session.flush()
         return job
 
 
@@ -212,6 +243,8 @@ class SettingsRepository:
             reranker_top_k=defaults.reranker_top_k,
             safe_search_mode="moderate",
             history_retention_days=defaults.history_retention_days,
+            store_search_history=defaults.store_search_history,
+            offline_cache_enabled=defaults.offline_cache_enabled,
             embeddings_enabled=defaults.embeddings_enabled,
             embedding_model_name=defaults.embedding_model_name,
         )
@@ -235,8 +268,11 @@ class HistoryRepository:
         duration_ms: float,
         filters: dict[str, object],
         store_history: bool,
+        *,
+        owner_id: str = "default",
+        retention_days: int | None = None,
     ) -> None:
-        if not store_history:
+        if not store_history or (retention_days is not None and retention_days <= 0):
             return
 
         query_row = SearchQuery(
@@ -246,6 +282,7 @@ class HistoryRepository:
             result_count=result_count,
             duration_ms=duration_ms,
             filters_json=json.dumps(filters, sort_keys=True),
+            owner_id=owner_id,
         )
         self.session.add(query_row)
         self.session.flush()
@@ -257,22 +294,42 @@ class HistoryRepository:
                 normalized_query=normalized_query,
                 mode=mode,
                 result_count=result_count,
+                owner_id=owner_id,
             )
             self.session.add(history_row)
             self.session.flush()
 
-    def list_recent(self, limit: int = 20) -> list[SearchHistory]:
-        stmt = select(SearchHistory).order_by(SearchHistory.id.desc()).limit(limit)
+    def list_recent(self, limit: int = 20, *, owner_id: str = "default") -> list[SearchHistory]:
+        stmt = (
+            select(SearchHistory)
+            .where(SearchHistory.owner_id == owner_id)
+            .order_by(SearchHistory.id.desc())
+            .limit(limit)
+        )
         return list(self.session.scalars(stmt))
 
-    def suggest_from_history(self, prefix: str, limit: int = 5) -> list[str]:
+    def suggest_from_history(
+        self,
+        prefix: str,
+        limit: int = 5,
+        *,
+        owner_id: str = "default",
+        retention_days: int | None = None,
+    ) -> list[str]:
+        if retention_days is not None:
+            self.purge_older_than(retention_days, owner_id=owner_id)
+            if retention_days <= 0:
+                return []
         cleaned = prefix.strip().lower()
         if not cleaned:
             return []
         escaped = escape_like(cleaned)
         stmt = (
             select(SearchHistory.query_text)
-            .where(SearchHistory.normalized_query.like(f"{escaped}%", escape="\\"))
+            .where(
+                SearchHistory.owner_id == owner_id,
+                SearchHistory.normalized_query.like(f"{escaped}%", escape="\\"),
+            )
             .order_by(SearchHistory.id.desc())
             .limit(limit * 3)
         )
@@ -287,18 +344,29 @@ class HistoryRepository:
                     break
         return results
 
-    def clear_all(self) -> int:
-        res = self.session.execute(delete(SearchHistory))
-        self.session.execute(delete(SearchQuery))
+    def clear_all(self, *, owner_id: str | None = None) -> int:
+        if owner_id is not None:
+            res = self.session.execute(
+                delete(SearchHistory).where(SearchHistory.owner_id == owner_id)
+            )
+            self.session.execute(delete(SearchQuery).where(SearchQuery.owner_id == owner_id))
+        else:
+            res = self.session.execute(delete(SearchHistory))
+            self.session.execute(delete(SearchQuery))
         self.session.flush()
         return int(res.rowcount or 0) if isinstance(res, CursorResult) else 0
 
-    def purge_older_than(self, retention_days: int) -> int:
+    def purge_older_than(self, retention_days: int, *, owner_id: str | None = None) -> int:
         if retention_days <= 0:
-            return self.clear_all()
+            return self.clear_all(owner_id=owner_id)
         cutoff = _utc_now() - timedelta(days=retention_days)
-        res = self.session.execute(delete(SearchHistory).where(SearchHistory.created_at < cutoff))
-        self.session.execute(delete(SearchQuery).where(SearchQuery.created_at < cutoff))
+        hist_stmt = delete(SearchHistory).where(SearchHistory.created_at < cutoff)
+        query_stmt = delete(SearchQuery).where(SearchQuery.created_at < cutoff)
+        if owner_id is not None:
+            hist_stmt = hist_stmt.where(SearchHistory.owner_id == owner_id)
+            query_stmt = query_stmt.where(SearchQuery.owner_id == owner_id)
+        res = self.session.execute(hist_stmt)
+        self.session.execute(query_stmt)
         self.session.flush()
         return int(res.rowcount or 0) if isinstance(res, CursorResult) else 0
 

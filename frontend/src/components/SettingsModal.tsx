@@ -53,6 +53,12 @@ export function SettingsModal({
     settings?.safe_search_mode ?? 'moderate',
   );
   const [retentionDays, setRetentionDays] = useState(settings?.history_retention_days ?? 30);
+  const [storeSearchHistory, setStoreSearchHistory] = useState(
+    settings?.store_search_history ?? false,
+  );
+  const [offlineCacheEnabled, setOfflineCacheEnabled] = useState(
+    settings?.offline_cache_enabled ?? false,
+  );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -81,7 +87,7 @@ export function SettingsModal({
     window.addEventListener('keydown', onKey);
     if (typeof window !== 'undefined' && 'caches' in window) {
       void window.caches
-        .open('pse-search-v5')
+        .open('pse-search-v6')
         .then((cache) => cache.keys())
         .then((keys) => setOfflineCacheCount(keys.length))
         .catch(() => setOfflineCacheCount(null));
@@ -96,9 +102,13 @@ export function SettingsModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setStatusMessage(null);
     setErrorMessage(null);
+    if (pageSize > maxPageSize) {
+      setErrorMessage('Results Per Page cannot exceed Max Page Size.');
+      return;
+    }
+    setSaving(true);
     try {
       const updated = await updateSettings(
         {
@@ -119,10 +129,18 @@ export function SettingsModal({
           embedding_model_name: embeddingModelName.trim() || 'BAAI/bge-small-en-v1.5',
           safe_search_mode: safeSearch,
           history_retention_days: retentionDays,
+          store_search_history: storeSearchHistory,
+          offline_cache_enabled: offlineCacheEnabled,
         },
         adminToken,
       );
       onSettingsUpdated(updated);
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.controller.postMessage({
+          type: 'SET_OFFLINE_CACHE',
+          enabled: Boolean(updated.offline_cache_enabled),
+        });
+      }
       setStatusMessage('Settings saved to backend configuration.');
     } catch (err) {
       const msg =
@@ -174,6 +192,26 @@ export function SettingsModal({
         </div>
 
         <form onSubmit={handleSave} className="mt-4 space-y-4 text-sm">
+          <div className="space-y-2 rounded-xl border border-[var(--border)] p-3.5 text-xs">
+            <div className="font-semibold">Privacy &amp; Caching Defaults</div>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={storeSearchHistory}
+                onChange={(e) => setStoreSearchHistory(e.target.checked)}
+              />
+              Opt in to storing search history on the server (disabled by default)
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={offlineCacheEnabled}
+                onChange={(e) => setOfflineCacheEnabled(e.target.checked)}
+              />
+              Allow PWA service worker to cache non-private search responses offline
+            </label>
+          </div>
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium text-[var(--fg-muted)]">Default Mode</span>

@@ -73,6 +73,12 @@ class CrawlJob(Base):
     pages_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     stop_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    worker_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    collection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -154,6 +160,17 @@ class Document(Base):
     pagerank_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     outgoing_links_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     outgoing_link_anchors_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    doc_type: Mapped[str] = mapped_column(String(32), nullable=False, default="web", index=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("content_sources.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    collection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    file_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    programming_lang: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    publisher: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     crawled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -267,6 +284,7 @@ class SearchQuery(Base):
     result_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     filters_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, index=True
     )
@@ -285,6 +303,149 @@ class SearchHistory(Base):
     normalized_query: Mapped[str] = mapped_column(String(512), nullable=False, index=True)
     mode: Mapped[str] = mapped_column(String(32), nullable=False)
     result_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+
+
+class Collection(Base):
+    """User-managed search collection with ownership and optional public sharing."""
+
+    __tablename__ = "collections"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class ContentSource(Base):
+    """Unified source registry entry (web, sitemap, rss, atom, bookmarks, local_dir, upload)."""
+
+    __tablename__ = "content_sources"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    locator: Mapped[str] = mapped_column(String(2048), nullable=False)
+    collection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    allowed_domains_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    schedule_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    doc_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="idle")
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class SavedSearch(Base):
+    """Saved search query with persisted filters scoped to an owner."""
+
+    __tablename__ = "saved_searches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    query_text: Mapped[str] = mapped_column(String(512), nullable=False)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="keyword")
+    filters_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    collection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class Bookmark(Base):
+    """User-owned bookmark with notes and optional collection association."""
+
+    __tablename__ = "bookmarks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    title: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    collection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class SearchSession(Base):
+    """User-controlled research session grouping related queries."""
+
+    __tablename__ = "search_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    queries_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class WorkerHeartbeat(Base):
+    """Live worker presence record for operational health & stale-worker recovery."""
+
+    __tablename__ = "worker_heartbeats"
+
+    worker_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    hostname: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    queue_backend: Mapped[str] = mapped_column(String(24), nullable=False, default="sql")
+    active_jobs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="idle")
+    last_heartbeat_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class BackupRecord(Base):
+    """Recorded metadata for consistent verified backups."""
+
+    __tablename__ = "backup_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    backend: Mapped[str] = mapped_column(String(32), nullable=False, default="sqlite")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, index=True
     )
@@ -312,6 +473,8 @@ class ApplicationSettings(Base):
     reranker_top_k: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
     safe_search_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="moderate")
     history_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    store_search_history: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    offline_cache_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     embeddings_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     embedding_model_name: Mapped[str] = mapped_column(
         String(255), nullable=False, default="BAAI/bge-small-en-v1.5"
@@ -347,7 +510,9 @@ class ApiKey(Base):
     key_prefix: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     scopes_json: Mapped[str] = mapped_column(Text, nullable=False, default='["read"]')
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -359,15 +524,23 @@ class CrawlQueueItem(Base):
     """Durable SQL-backed crawl queue row compatible with SQLite and PostgreSQL."""
 
     __tablename__ = "crawl_queue_items"
+    __table_args__ = (Index("ix_crawl_queue_items_job_id", "crawl_job_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     crawl_job_id: Mapped[int | None] = mapped_column(
-        ForeignKey("crawl_jobs.id", ondelete="CASCADE"), nullable=True, index=True
+        ForeignKey("crawl_jobs.id", ondelete="CASCADE"), nullable=True
     )
     url: Mapped[str] = mapped_column(String(2048), nullable=False)
     normalized_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    domain_host: Mapped[str] = mapped_column(String(255), nullable=False, default="", index=True)
     depth: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    available_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     worker_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

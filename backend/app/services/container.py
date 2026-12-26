@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import httpx
 
 from app.config import Settings, get_settings
+from app.database.backends import (
+    FullTextBackend,
+    SQLiteFullTextBackend,
+    create_full_text_backend,
+)
 from app.database.models import ApplicationSettings
 from app.database.repositories import SettingsRepository
 from app.database.session import DatabaseManager
@@ -22,6 +28,7 @@ from app.ranking.ranking_engine import RankingEngine, RankingWeights
 from app.ranking.reranker import OnnxCrossEncoderReranker, ProximityReranker, RerankerBackend
 from app.retrieval.hybrid_retriever import HybridRetriever
 from app.retrieval.keyword_retriever import KeywordRetriever
+from app.retrieval.query_cache import QueryResultCache
 from app.retrieval.semantic_retriever import SemanticRetriever
 from app.security.network_safety import DNSResolver
 from app.services.metrics import MetricsRegistry
@@ -50,15 +57,22 @@ class AppContainer:
         )
         self.vector_store = VectorStore(ann_threshold=self.settings.vector_ann_threshold)
         self.inverted_index = CustomInvertedIndex(self.analyzer)
-        self.fts_index = SQLiteFTS5Index()
+        self.ft_backend: FullTextBackend = create_full_text_backend(self.settings.database_url)
+        self.fts_index = (
+            self.ft_backend.raw_fts
+            if isinstance(self.ft_backend, SQLiteFullTextBackend)
+            else SQLiteFTS5Index()
+        )
         self.document_indexer = DocumentIndexer(
             inverted_index=self.inverted_index,
             fts_index=self.fts_index,
+            ft_backend=self.ft_backend,
             vector_store=self.vector_store,
         )
         self.index_manager = IndexManager(
             inverted_index=self.inverted_index,
             fts_index=self.fts_index,
+            ft_backend=self.ft_backend,
             vector_store=self.vector_store,
         )
 
@@ -68,8 +82,14 @@ class AppContainer:
         self.crawler_transport = crawler_transport
         self.crawler_resolver = crawler_resolver
         self.metrics = MetricsRegistry()
+        self.query_cache = QueryResultCache()
+        self.ingest_lock = threading.Lock()
+        self._corpus_revision: int = 1
+        self._reranker_cache: dict[str, RerankerBackend] = {}
         self.active_crawl_tasks: set[asyncio.Task[None]] = set()
         self.crawl_semaphore = asyncio.Semaphore(2)
+        self.worker_stop_event = asyncio.Event()
+        self.worker_task: asyncio.Task[int] | None = None
 
         with self.db.session() as session:
             app_settings = SettingsRepository(session).get_or_create(self.settings)
@@ -88,8 +108,25 @@ class AppContainer:
                 embedding_model_name=app_settings.embedding_model_name,
             )
 
+    @property
+    def corpus_revision(self) -> str:
+        return str(self._corpus_revision)
+
+    def bump_corpus_revision(self) -> None:
+        """Invalidate query and vector caches after any corpus or ranking mutation."""
+        self._corpus_revision += 1
+        self.query_cache.clear()
+
     async def cancel_active_crawls(self) -> None:
-        """Cancel and await any background crawl tasks during application shutdown."""
+        """Stop embedded worker gracefully (draining thread ops) and cancel active crawl tasks."""
+        self.worker_stop_event.set()
+        if self.worker_task is not None and not self.worker_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self.worker_task), timeout=5.0)
+            except TimeoutError:
+                self.worker_task.cancel()
+                await asyncio.gather(self.worker_task, return_exceptions=True)
+        self.worker_task = None
         if not self.active_crawl_tasks:
             return
         tasks = list(self.active_crawl_tasks)
@@ -123,13 +160,20 @@ class AppContainer:
         return RankingEngine(weights)
 
     def build_reranker(self, mode: str) -> RerankerBackend | None:
-        """Instantiate the requested second-stage reranker backend."""
+        """Return cached second-stage reranker backend to avoid per-request ONNX reloads."""
         normalized = mode.lower().strip()
+        if normalized not in {"proximity", "onnx_cross_encoder"}:
+            return None
+        cached = self._reranker_cache.get(normalized)
+        if cached is not None:
+            return cached
+        backend: RerankerBackend
         if normalized == "proximity":
-            return ProximityReranker(self.inverted_index)
-        if normalized == "onnx_cross_encoder":
-            return OnnxCrossEncoderReranker(self.settings.embedding_cache_dir / "cross-encoder")
-        return None
+            backend = ProximityReranker(self.inverted_index)
+        else:
+            backend = OnnxCrossEncoderReranker(self.settings.embedding_cache_dir / "cross-encoder")
+        self._reranker_cache[normalized] = backend
+        return backend
 
     def refresh_embedding_settings(
         self, *, embeddings_enabled: bool, embedding_model_name: str

@@ -4,16 +4,23 @@ import type {
   ApplicationSettings,
   AuditLogEntry,
   BackupResponse,
+  BookmarkItem,
+  CollectionItem,
+  ContentSourceItem,
   CrawlJob,
   DocumentDetail,
   HealthResponse,
   HistoryEntry,
   IndexVerifyResponse,
   PageRankResponse,
+  QueueSnapshot,
+  ResearchSessionItem,
+  SavedSearchItem,
   SearchQueryParams,
   SearchResponse,
   StatsResponse,
   SuggestResponse,
+  WorkerHeartbeat,
 } from '../types/search';
 
 const API_BASE = '/api/v1';
@@ -88,10 +95,41 @@ export async function fetchStats(): Promise<StatsResponse> {
 export async function searchDocuments(
   params: SearchQueryParams,
   signal?: AbortSignal,
+  adminToken?: string,
 ): Promise<SearchResponse> {
+  if (params.private_mode) {
+    return requestJson<SearchResponse>('/search', {
+      method: 'POST',
+      body: JSON.stringify({
+        q: params.q,
+        mode: params.mode,
+        vertical: params.vertical ?? 'all',
+        collection_id: params.collection_id,
+        source_id: params.source_id,
+        file_type: params.file_type,
+        page: params.page ?? 1,
+        page_size: params.page_size,
+        domain: params.domain,
+        language: params.language,
+        date_from: params.date_from,
+        date_to: params.date_to,
+        sort: params.sort,
+        safe_search: params.safe_search,
+        max_per_domain: params.max_per_domain ?? 0,
+        explain: params.explain ?? true,
+        private_mode: true,
+      }),
+      signal,
+      adminToken,
+    });
+  }
   const qs = new URLSearchParams();
   qs.set('q', params.q);
   if (params.mode) qs.set('mode', params.mode);
+  if (params.vertical && params.vertical !== 'all') qs.set('vertical', params.vertical);
+  if (params.collection_id) qs.set('collection_id', String(params.collection_id));
+  if (params.source_id) qs.set('source_id', String(params.source_id));
+  if (params.file_type) qs.set('file_type', params.file_type);
   if (params.page) qs.set('page', String(params.page));
   if (params.page_size) qs.set('page_size', String(params.page_size));
   if (params.domain) qs.set('domain', params.domain);
@@ -104,7 +142,7 @@ export async function searchDocuments(
     qs.set('max_per_domain', String(params.max_per_domain));
   }
   if (params.explain !== undefined) qs.set('explain', String(params.explain));
-  return requestJson<SearchResponse>(`/search?${qs.toString()}`, { signal });
+  return requestJson<SearchResponse>(`/search?${qs.toString()}`, { signal, adminToken });
 }
 
 export async function fetchSuggestions(
@@ -181,6 +219,194 @@ export async function stopCrawlJob(jobId: number, adminToken: string): Promise<C
     method: 'POST',
     adminToken,
   });
+}
+
+export async function pauseCrawlJob(jobId: number, adminToken: string): Promise<CrawlJob> {
+  return requestJson<CrawlJob>(`/crawl/jobs/${jobId}/pause`, {
+    method: 'POST',
+    adminToken,
+  });
+}
+
+export async function resumeCrawlJob(jobId: number, adminToken: string): Promise<CrawlJob> {
+  return requestJson<CrawlJob>(`/crawl/jobs/${jobId}/resume`, {
+    method: 'POST',
+    adminToken,
+  });
+}
+
+export async function fetchQueueSnapshot(adminToken: string): Promise<QueueSnapshot> {
+  return requestJson<QueueSnapshot>('/crawl/queue', { adminToken });
+}
+
+export async function retryDeadLetters(adminToken: string): Promise<{ retried: number }> {
+  return requestJson<{ retried: number }>('/crawl/queue/retry-dlq', {
+    method: 'POST',
+    adminToken,
+  });
+}
+
+export async function fetchWorkers(adminToken: string): Promise<WorkerHeartbeat[]> {
+  return requestJson<WorkerHeartbeat[]>('/crawl/workers', { adminToken });
+}
+
+export async function fetchBackups(adminToken: string): Promise<BackupResponse[]> {
+  return requestJson<BackupResponse[]>('/index/backups', { adminToken });
+}
+
+export async function verifyBackup(filename: string, adminToken: string): Promise<BackupResponse> {
+  return requestJson<BackupResponse>('/index/backups/verify', {
+    method: 'POST',
+    body: JSON.stringify({ filename }),
+    adminToken,
+  });
+}
+
+export async function rotateApiKey(keyId: number, adminToken: string): Promise<ApiKeyCreated> {
+  return requestJson<ApiKeyCreated>(`/admin/keys/${keyId}/rotate`, {
+    method: 'POST',
+    adminToken,
+  });
+}
+
+export async function fetchCollections(adminToken?: string): Promise<CollectionItem[]> {
+  return requestJson<CollectionItem[]>('/collections', { adminToken });
+}
+
+export async function createCollection(
+  payload: { name: string; description?: string; is_public?: boolean },
+  adminToken: string,
+): Promise<CollectionItem> {
+  return requestJson<CollectionItem>('/collections', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    adminToken,
+  });
+}
+
+export async function deleteCollection(id: number, adminToken: string): Promise<void> {
+  return requestJson<void>(`/collections/${id}`, { method: 'DELETE', adminToken });
+}
+
+export async function fetchSources(adminToken?: string): Promise<ContentSourceItem[]> {
+  return requestJson<ContentSourceItem[]>('/sources', { adminToken });
+}
+
+export async function createSource(
+  payload: {
+    name: string;
+    source_type: string;
+    locator: string;
+    collection_id?: number | null;
+  },
+  adminToken: string,
+): Promise<ContentSourceItem> {
+  return requestJson<ContentSourceItem>('/sources', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    adminToken,
+  });
+}
+
+export async function syncSource(
+  sourceId: number,
+  adminToken: string,
+): Promise<{ source_id: number; crawl_job_id: number; status: string }> {
+  return requestJson(`/sources/${sourceId}/sync`, { method: 'POST', adminToken });
+}
+
+export async function deleteSource(id: number, adminToken: string): Promise<void> {
+  return requestJson<void>(`/sources/${id}`, { method: 'DELETE', adminToken });
+}
+
+export async function uploadDocumentFile(
+  file: File,
+  collectionId: number | null,
+  adminToken: string,
+): Promise<{ indexed_count: number; document_ids: number[]; skipped: string[] }> {
+  const form = new FormData();
+  form.append('file', file);
+  if (collectionId) form.append('collection_id', String(collectionId));
+  const headers = new Headers();
+  if (adminToken.trim()) headers.set('X-Admin-Token', adminToken.trim());
+  const resp = await fetch(`${API_BASE}/ingest/upload`, {
+    method: 'POST',
+    body: form,
+    headers,
+  });
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const err = (await resp.json()) as { detail?: string };
+      if (typeof err.detail === 'string') detail = err.detail;
+    } catch {
+      // keep HTTP status
+    }
+    throw new ApiError(resp.status, detail);
+  }
+  return (await resp.json()) as {
+    indexed_count: number;
+    document_ids: number[];
+    skipped: string[];
+  };
+}
+
+export async function fetchSavedSearches(adminToken?: string): Promise<SavedSearchItem[]> {
+  return requestJson<SavedSearchItem[]>('/saved-searches', { adminToken });
+}
+
+export async function createSavedSearch(
+  payload: { name: string; query_text: string; mode: string; filters?: Record<string, unknown> },
+  adminToken?: string,
+): Promise<SavedSearchItem> {
+  return requestJson<SavedSearchItem>('/saved-searches', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    adminToken,
+  });
+}
+
+export async function deleteSavedSearch(id: number, adminToken?: string): Promise<void> {
+  return requestJson<void>(`/saved-searches/${id}`, { method: 'DELETE', adminToken });
+}
+
+export async function fetchBookmarks(adminToken?: string, q?: string): Promise<BookmarkItem[]> {
+  const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+  return requestJson<BookmarkItem[]>(`/bookmarks${qs}`, { adminToken });
+}
+
+export async function createBookmark(
+  payload: { url: string; title?: string; notes?: string; document_id?: number | null },
+  adminToken?: string,
+): Promise<BookmarkItem> {
+  return requestJson<BookmarkItem>('/bookmarks', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    adminToken,
+  });
+}
+
+export async function deleteBookmark(id: number, adminToken?: string): Promise<void> {
+  return requestJson<void>(`/bookmarks/${id}`, { method: 'DELETE', adminToken });
+}
+
+export async function fetchSessions(adminToken?: string): Promise<ResearchSessionItem[]> {
+  return requestJson<ResearchSessionItem[]>('/sessions', { adminToken });
+}
+
+export async function createSession(
+  payload: { name: string; description?: string; queries?: string[] },
+  adminToken?: string,
+): Promise<ResearchSessionItem> {
+  return requestJson<ResearchSessionItem>('/sessions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    adminToken,
+  });
+}
+
+export async function deleteSession(id: number, adminToken?: string): Promise<void> {
+  return requestJson<void>(`/sessions/${id}`, { method: 'DELETE', adminToken });
 }
 
 export async function rebuildIndex(adminToken: string): Promise<{

@@ -22,11 +22,12 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "Private Search Engine"
-    app_version: str = "0.5.0"
+    app_version: str = "0.6.0"
     env: str = "development"
     debug: bool = False
     log_level: str = "INFO"
     api_prefix: str = "/api/v1"
+    deployment_mode: str = "local"  # local | protected | multi_user
 
     # Server
     host: str = "127.0.0.1"
@@ -38,14 +39,24 @@ class Settings(BaseSettings):
     # Security & Admin Auth
     admin_api_key: str = ""
     max_request_body_bytes: int = Field(default=1_048_576, ge=1024, le=50_000_000)
+    max_upload_bytes: int = Field(default=10_485_760, ge=1024, le=100_000_000)
+    max_backup_keep: int = Field(default=10, ge=1, le=200)
     rate_limit_search_per_minute: int = Field(default=120, ge=1, le=10000)
     rate_limit_admin_per_minute: int = Field(default=30, ge=1, le=10000)
+    redis_rate_limit_fallback: str = "memory"  # memory | deny
+    trust_proxy_headers: bool = False
+    local_ingest_dirs: list[str] = Field(default_factory=list)
 
-    # Database
+    # Database & Workers
     database_url: str = "sqlite:///./data/private_search.db"
     queue_backend: str = "sql"  # sql | redis
     redis_url: str = ""
     js_renderer_url: str = ""
+    js_renderer_token: str = ""
+    embedded_worker_enabled: bool = False
+    worker_poll_interval_seconds: float = Field(default=0.5, ge=0.05, le=30.0)
+    worker_stale_seconds: int = Field(default=300, ge=30, le=86400)
+    crawl_queue_max_attempts: int = Field(default=3, ge=1, le=10)
 
     # Crawler
     crawler_user_agent: str = "PrivateSearchEngineBot/0.1 (+https://localhost/bot-policy)"
@@ -80,9 +91,37 @@ class Settings(BaseSettings):
     embedding_model_version: str = "1"
     embedding_cache_dir: Path = Path("./data/models")
 
-    # Privacy & History Retention
+    # Privacy & History Retention (disabled by default for privacy-first operation)
     history_retention_days: int = Field(default=30, ge=0, le=3650)
-    store_search_history: bool = True
+    store_search_history: bool = False
+    offline_cache_enabled: bool = False
+
+    @field_validator("deployment_mode")
+    @classmethod
+    def _validate_deployment_mode(cls, value: str) -> str:
+        normalized = value.lower().strip()
+        allowed = {"local", "protected", "multi_user"}
+        if normalized not in allowed:
+            raise ValueError(
+                f"Invalid deployment_mode '{value}', expected one of {sorted(allowed)}"
+            )
+        return normalized
+
+    @field_validator("crawler_allow_loopback_in_tests")
+    @classmethod
+    def _guard_loopback_in_prod(cls, value: bool, info: object) -> bool:
+        data = getattr(info, "data", {}) or {}
+        if value and str(data.get("env", "")).lower() == "production":
+            raise ValueError("crawler_allow_loopback_in_tests must be false in production")
+        return value
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _guard_wildcard_cors_in_prod(cls, value: list[str], info: object) -> list[str]:
+        data = getattr(info, "data", {}) or {}
+        if "*" in value and str(data.get("env", "")).lower() == "production":
+            raise ValueError("Wildcard CORS origin '*' is disallowed in production")
+        return value
 
     @field_validator("log_level")
     @classmethod

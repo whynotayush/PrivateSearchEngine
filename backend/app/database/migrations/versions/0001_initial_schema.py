@@ -26,8 +26,8 @@ def upgrade() -> None:
         sa.Column("robots_txt", sa.Text(), nullable=True),
         sa.Column("robots_fetched_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("crawl_delay_seconds", sa.Float(), nullable=True),
-        sa.Column("is_allowed", sa.Boolean(), nullable=False, server_default=sa.text("1")),
-        sa.Column("is_blocked", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("is_allowed", sa.Boolean(), nullable=False, server_default=sa.true()),
+        sa.Column("is_blocked", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("last_crawled_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("doc_count", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
@@ -51,7 +51,7 @@ def upgrade() -> None:
         sa.Column("pages_indexed", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column("pages_failed", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column("error_summary", sa.Text(), nullable=True),
-        sa.Column("stop_requested", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("stop_requested", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
@@ -235,23 +235,25 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
 
-    op.execute(
-        """
-        CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
-            doc_id UNINDEXED,
-            title,
-            headings_text,
-            meta_description,
-            main_text,
-            domain_host,
-            tokenize = 'unicode61 remove_diacritics 2'
-        );
-        """
-    )
+    if op.get_bind().dialect.name == "sqlite":
+        op.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
+                doc_id UNINDEXED,
+                title,
+                headings_text,
+                meta_description,
+                main_text,
+                domain_host,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
+            """
+        )
 
 
 def downgrade() -> None:
-    op.execute("DROP TABLE IF EXISTS documents_fts;")
+    if op.get_bind().dialect.name == "sqlite":
+        op.execute("DROP TABLE IF EXISTS documents_fts;")
     op.drop_table("application_settings")
     op.drop_table("search_history")
     op.drop_table("search_queries")

@@ -267,7 +267,7 @@ class SafeHttpFetcher:
                 if not location:
                     raise FetchError(
                         f"Redirect status {code} missing Location header",
-                        error_code="http_error",
+                        error_code="non_retryable_http",
                         http_status=code,
                     )
                 if hop >= self.policy.max_redirects:
@@ -351,7 +351,7 @@ class SafeHttpFetcher:
                 if code in {429, 503}:
                     wait_s = _parse_retry_after(response.headers.get("retry-after"))
                     if attempt < self.policy.max_retries:
-                        await asyncio.sleep(min(wait_s, 3.0))
+                        await asyncio.sleep(min(wait_s, 10.0))
                         continue
                     raise FetchError(
                         f"Remote server throttled/unavailable with HTTP {code}",
@@ -376,10 +376,10 @@ class SafeHttpFetcher:
                         http_status=code,
                     )
 
-                if code < 200 or code >= 400:
+                if code < 200 or code >= 300:
                     raise FetchError(
                         f"Unexpected HTTP status {code}",
-                        error_code="http_error",
+                        error_code="non_retryable_http",
                         http_status=code,
                     )
 
@@ -428,6 +428,7 @@ class SafeHttpFetcher:
                     "oversized_response",
                     "unsupported_content_type",
                     "access_restricted",
+                    "non_retryable_http",
                 }:
                     raise
                 if attempt >= self.policy.max_retries:

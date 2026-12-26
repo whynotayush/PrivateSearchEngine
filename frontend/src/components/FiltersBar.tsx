@@ -122,6 +122,7 @@ export function FiltersBar({
             type="date"
             value={dateFrom}
             onChange={(e) => onDateFromChange(e.target.value)}
+            onKeyDown={handleEnterApply}
             className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
           />
         </label>
@@ -132,6 +133,7 @@ export function FiltersBar({
             type="date"
             value={dateTo}
             onChange={(e) => onDateToChange(e.target.value)}
+            onKeyDown={handleEnterApply}
             className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
           />
         </label>
@@ -171,9 +173,11 @@ export function FiltersBar({
               className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-xs text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
             >
               <option value={0}>All</option>
-              <option value={1}>1</option>
-              <option value={2}>2</option>
-              <option value={3}>3</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
             </select>
           </label>
         </div>

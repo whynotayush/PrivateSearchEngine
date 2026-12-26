@@ -1,4 +1,4 @@
-"""Structured, privacy-safe logging configuration."""
+"""Structured, privacy-safe logging configuration with secret and query redaction."""
 
 from __future__ import annotations
 
@@ -9,14 +9,18 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-_SENSITIVE_PATTERN = re.compile(
+_SENSITIVE_KV_RE = re.compile(
     r"(?i)(authorization|x-admin-token|api[_-]?key|password|secret|token)\s*[:=]\s*([^\s,;]+)"
 )
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")
+_QUERY_PARAM_RE = re.compile(r"([?&](?:q|query|token|api_key|key)=)[^&\s\"']+", re.IGNORECASE)
 
 
 def redact_sensitive(message: str) -> str:
-    """Redact potential credential/token values from log strings."""
-    return _SENSITIVE_PATTERN.sub(r"\1=[REDACTED]", message)
+    """Redact credentials, Bearer tokens, and raw search query parameters from logs."""
+    cleaned = _SENSITIVE_KV_RE.sub(r"\1=[REDACTED]", message)
+    cleaned = _BEARER_RE.sub("Bearer [REDACTED]", cleaned)
+    return _QUERY_PARAM_RE.sub(r"\1[REDACTED]", cleaned)
 
 
 class SafeJsonFormatter(logging.Formatter):
@@ -35,7 +39,7 @@ class SafeJsonFormatter(logging.Formatter):
 
 
 def configure_logging(level: str = "INFO") -> None:
-    """Configure root logger for clean structured output without leaking secrets."""
+    """Configure root logger for clean structured output without leaking secrets or queries."""
     root = logging.getLogger()
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
 
@@ -45,6 +49,7 @@ def configure_logging(level: str = "INFO") -> None:
     root.handlers.clear()
     root.addHandler(handler)
 
-    # Keep noisy HTTP client headers out of standard info logs
+    # Keep noisy HTTP client headers and raw ?q= URLs out of access logs
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)

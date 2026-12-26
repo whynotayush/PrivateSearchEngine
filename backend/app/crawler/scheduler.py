@@ -70,11 +70,16 @@ class CrawlerEngine:
             domain_repo = DomainRepository(session)
             domain = domain_repo.get_or_create(host)
             domain_id = domain.id
+            fetched_at = domain.robots_fetched_at
+            fetched_utc = (
+                fetched_at.astimezone(UTC)
+                if (fetched_at is not None and fetched_at.tzinfo is not None)
+                else (fetched_at.replace(tzinfo=UTC) if fetched_at is not None else None)
+            )
             fresh_cache = (
                 cache_key not in self._robots_cache
-                and domain.robots_fetched_at is not None
-                and domain.robots_fetched_at.replace(tzinfo=UTC)
-                > datetime.now(UTC) - timedelta(hours=24)
+                and fetched_utc is not None
+                and fetched_utc > datetime.now(UTC) - timedelta(hours=24)
             )
             if fresh_cache and domain.robots_txt is not None:
                 cached_policy = parse_robots_txt(domain.robots_txt, self.user_agent)
@@ -95,8 +100,8 @@ class CrawlerEngine:
             # Treat unauthorized robots.txt strictly as disallow all
             robots_text = "User-agent: *\nDisallow: /"
         elif transient_failure:
-            # Never persist transient 5xx/429/network errors for 24h in DB
-            return RobotsPolicy(), domain_id
+            # Fail-closed on transient robots.txt errors without poisoning DB cache for 24h
+            return parse_robots_txt("User-agent: *\nDisallow: /", self.user_agent), domain_id
         elif status_code >= 400:
             robots_text = ""
 
@@ -285,10 +290,17 @@ class CrawlerEngine:
                     discovered += 1
         return discovered
 
-    def _is_stop_requested(self, job_id: int) -> bool:
+    def _get_job_control_flags(self, job_id: int) -> tuple[bool, bool]:
         with self.db.session() as session:
             job = CrawlJobRepository(session).get_job(job_id)
-            return bool(job and job.stop_requested)
+            if job is None:
+                return True, False
+            return bool(job.stop_requested), bool(job.paused)
+
+    def _is_domain_blocked_in_db(self, host: str) -> bool:
+        with self.db.session() as session:
+            row = DomainRepository(session).get_by_host(host)
+            return bool(row is not None and row.is_blocked)
 
     def _persist_job_progress(
         self,
@@ -310,8 +322,14 @@ class CrawlerEngine:
             job.pages_crawled = crawled
             job.pages_indexed = indexed
             job.pages_failed = failed
+            job.heartbeat_at = datetime.now(UTC)
             if status is not None:
-                job.status = "stopped" if (status == "stopped" or job.stop_requested) else status
+                if status in {"stopped", "cancelled"} or job.stop_requested:
+                    job.status = "cancelled" if status == "cancelled" else "stopped"
+                elif status == "paused" or job.paused:
+                    job.status = "paused"
+                else:
+                    job.status = status
             if error_summary is not None:
                 job.error_summary = error_summary
             if finished:
@@ -328,9 +346,14 @@ class CrawlerEngine:
                 job.status = "stopped"
                 job.finished_at = datetime.now(UTC)
                 return
+            if job.paused:
+                job.status = "paused"
+                return
             seed_urls: list[str] = json.loads(job.seed_urls_json)
             job.status = "running"
-            job.started_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            job.started_at = job.started_at or now
+            job.heartbeat_at = now
 
         # Fresh per-job in-memory robots cache so stale transient states do not linger across jobs
         self._robots_cache.clear()
@@ -343,6 +366,7 @@ class CrawlerEngine:
         indexed_count = 0
         failed_count = 0
         stopped = False
+        paused = False
         sitemaps_checked: set[RobotsCacheKey] = set()
         feeds_checked: set[str] = set()
         link_enqueue_cap = max(self.policy.max_pages * 10, 200)
@@ -387,7 +411,9 @@ class CrawlerEngine:
             attempt_id: int | None = None
 
             try:
-                if not is_domain_permitted(item_host, self.policy):
+                if not is_domain_permitted(item_host, self.policy) or self._is_domain_blocked_in_db(
+                    item_host
+                ):
                     with self.db.session() as session:
                         CrawlJobRepository(session).add_attempt(
                             CrawlAttempt(
@@ -633,6 +659,22 @@ class CrawlerEngine:
                             result.final_url,
                             exc,
                         )
+                    else:
+                        # Re-check meta robots directives after client-side rendering
+                        rendered_noindex, rendered_nofollow = extract_meta_robots_directives(
+                            result.html, self.user_agent
+                        )
+                        page_noindex = page_noindex or rendered_noindex
+                        page_nofollow = page_nofollow or rendered_nofollow
+                        if self.policy.respect_robots and page_noindex:
+                            with self.db.session() as session:
+                                existing_attempt = session.get(CrawlAttempt, attempt_id)
+                                if existing_attempt is not None:
+                                    existing_attempt.status = "skipped_noindex"
+                                    existing_attempt.error_message = (
+                                        "Skipped due to meta robots noindex after JS rendering"
+                                    )
+                            return
 
                 discovered_links = await on_page_fetched(result, final_domain_id)
                 indexed_count += 1
@@ -726,12 +768,20 @@ class CrawlerEngine:
             ) as fetcher:
                 active_tasks: set[asyncio.Task[None]] = set()
                 try:
-                    while not stopped and (
-                        (crawled_count < self.policy.max_pages and len(frontier) > 0)
-                        or bool(active_tasks)
+                    while (
+                        not stopped
+                        and not paused
+                        and (
+                            (crawled_count < self.policy.max_pages and len(frontier) > 0)
+                            or bool(active_tasks)
+                        )
                     ):
-                        if self._is_stop_requested(job_id):
+                        stop_req, pause_req = self._get_job_control_flags(job_id)
+                        if stop_req:
                             stopped = True
+                            break
+                        if pause_req:
+                            paused = True
                             break
 
                         wait_seconds = 0.0
@@ -779,15 +829,40 @@ class CrawlerEngine:
                             task.cancel()
                         await asyncio.gather(*active_tasks, return_exceptions=True)
 
+            final_status = (
+                "stopped"
+                if stopped
+                else (
+                    "paused"
+                    if paused
+                    else (
+                        "completed_with_errors"
+                        if failed_count > 0 and indexed_count > 0
+                        else "completed"
+                    )
+                )
+            )
             self._persist_job_progress(
                 job_id,
                 discovered=discovered_count,
                 crawled=crawled_count,
                 indexed=indexed_count,
                 failed=failed_count,
-                status="stopped" if stopped else "completed",
+                status=final_status,
+                finished=not paused,
+            )
+        except asyncio.CancelledError:
+            self._persist_job_progress(
+                job_id,
+                discovered=discovered_count,
+                crawled=crawled_count,
+                indexed=indexed_count,
+                failed=failed_count,
+                status="cancelled",
+                error_summary="Crawl task cancelled.",
                 finished=True,
             )
+            raise
         except Exception as exc:
             logger.exception("CrawlJob %s terminated with error: %s", job_id, exc)
             self._persist_job_progress(

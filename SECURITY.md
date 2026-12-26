@@ -1,25 +1,35 @@
 # Security Policy
 
-## Security Model Overview
+## Security Model Overview (v0.6.0)
 
-Private Search Engine is designed as a local-first, privacy-respecting search platform with defense-in-depth protections across crawling, indexing, API access, and rendering:
+Private Search Engine is designed as a local-first, privacy-respecting search platform with defense-in-depth protections across crawling, ingestion, API access, distributed infrastructure, and browser rendering:
 
-1. **SSRF & DNS-Rebinding Mitigation**:
+1. **SSRF, NAT64 & DNS-Rebinding Mitigation**:
    - Only `http://` and `https://` URLs without embedded credentials are permitted.
    - Hostnames are resolved and validated before every request and across every manual HTTP redirect hop (`follow_redirects=False`).
-   - Loopback, private RFC1918, link-local, multicast, unspecified, CGNAT, and IPv4-mapped IPv6 addresses are rejected unless explicitly enabled solely in isolated automated tests (`PSE_CRAWLER_ALLOW_LOOPBACK_IN_TESTS=true`).
+   - Loopback, private RFC1918, link-local, multicast, unspecified, CGNAT, 6to4, Teredo, benchmark, IPv4-mapped IPv6, and NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) destinations are rejected unless loopback is explicitly enabled solely in isolated automated tests (`PSE_CRAWLER_ALLOW_LOOPBACK_IN_TESTS=true`, rejected when `PSE_ENV=production`).
    - `httpx` proxy auto-discovery is disabled (`trust_env=False`).
 2. **Responsible Crawling**:
-   - Honors `robots.txt` (`Allow`, `Disallow`, `Crawl-delay`), honest `User-Agent`, strict timeouts, streaming byte limits, and HTTP `429`/`503` backoff.
+   - Honors `robots.txt` (`Allow`, `Disallow`, `Crawl-delay`, `Sitemap`), page-level `X-Robots-Tag` and `<meta name="robots">` (`noindex`/`nofollow`/`none`, re-checked after optional JS rendering), honest `User-Agent`, strict timeouts, streaming byte caps, and HTTP `429`/`503` backoff.
+   - Transient `robots.txt` errors (`0`/`429`/`5xx`) fail closed without poisoning the 24-hour DB cache.
    - Never bypasses CAPTCHAs, paywalls, or login gates.
-3. **Administrative Access Control**:
-   - Crawl job management, settings mutations, document deletion, index rebuilds, and integrity checks require `X-Admin-Token` or `Authorization: Bearer <token>` matched against `PSE_ADMIN_API_KEY` using `hmac.compare_digest`.
-   - Administrative endpoints fail closed when `PSE_ADMIN_API_KEY` is empty.
-4. **Injection & XSS Prevention**:
-   - All SQLite queries are parameterized via SQLAlchemy; FTS5 query clauses are strictly escaped/quoted.
-   - Snippets are emitted as structured `{text, highlighted}` tokens rather than HTML strings and rendered safely in React without `dangerouslySetInnerHTML`.
-5. **Rate Limiting, Body Limits & Headers**:
-   - Per-client sliding-window rate limits, maximum request payload size enforcement (`413`), strict CORS allowlist, and security response headers (`CSP`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`).
+3. **Authentication, Scoped RBAC & Tenant Isolation**:
+   - Deployment modes: `local` (default single-user localhost), `protected` (enforces `read` scope on read endpoints), and `multi_user` (enforces `owner_id` tenant isolation across private documents, history, bookmarks, saved searches, sessions, collections, and query cache keys).
+   - API keys are stored solely as SHA-256 hashes, verified in constant time (`hmac.compare_digest`), support `expires_at`, atomic rotation (`POST /api/v1/admin/keys/{id}/rotate`), and instant revocation.
+   - Failed auth attempts and mutating admin operations are recorded in `admin_audit_logs` with one-way `sha256:` actor fingerprints (never raw tokens or raw queries).
+4. **Safe Local Document Ingestion**:
+   - Uploaded and allowlisted local-directory documents (`.pdf`, `.docx`, `.md`, `.txt`, `.html`) enforce strict byte caps (`PSE_MAX_UPLOAD_BYTES`), PDF page caps (`200`), DOCX ZIP-bomb entry/uncompressed limits and `..`/absolute path rejection, and `safe_resolve_within_roots()` against `PSE_LOCAL_INGEST_DIRS`.
+   - Uploaded content is never executed; scripts and active HTML are stripped.
+5. **Privacy-First Defaults, PWA & Browser Extension**:
+   - Server search history (`PSE_STORE_SEARCH_HISTORY=false`) and PWA offline search caching (`PSE_OFFLINE_CACHE_ENABLED=false`) are **opt-in** by default.
+   - `POST /api/v1/search` keeps sensitive queries out of URLs and returns `Cache-Control: no-store, private`.
+   - Service worker `sw.js` (`v6`) respects `Cache-Control: no-store`/`private`, skips requests carrying auth headers, bounds cached search entries (50 max, 24h TTL), and waits for explicit user reload confirmation.
+   - WebExtension MV3 (`v0.6.0`) requests `optional_host_permissions` for remote origins, warns on plain HTTP, uses strict DOM `textContent` (enforced by `scripts/validate_extension.mjs`), and never requests an admin key for search/queue operations.
+6. **Injection, Rate Limiting & Headers**:
+   - Parameterized SQLAlchemy queries, escaped FTS5/LIKE clauses, CSV formula neutralization (incl. NBSP/tab/CR/LF prefixes), and structured `{text, highlighted}` snippet rendering.
+   - Atomic Redis Lua sliding-window rate limiter using Redis server `TIME`, explicit outage fallback (`memory`/`deny`), security headers applied even on early `400`/`413`/`429`/`500` responses, and log redaction for Bearer tokens and query parameters.
+7. **Verified Backups & Staged Restore**:
+   - SQLite online backups set `0600` permissions, run `PRAGMA integrity_check`, track SHA-256 checksums, prune old backups beyond `PSE_MAX_BACKUP_KEEP`, and stage restores cleanly (`confirmation_token="RESTORE:<filename>"`) without overwriting the live DB.
 
 ## Reporting Vulnerabilities
 

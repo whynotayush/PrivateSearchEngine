@@ -6,7 +6,12 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
-from app.security.auth import require_admin_token, require_scope
+from app.security.auth import (
+    AuthPrincipal,
+    require_admin_token,
+    require_read_access,
+    require_scope,
+)
 from app.services.container import AppContainer
 from app.services.search_service import CrawlService, SearchService
 
@@ -36,6 +41,7 @@ def get_crawl_service(
 ContainerDep = Annotated[AppContainer, Depends(get_container)]
 SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]
 CrawlServiceDep = Annotated[CrawlService, Depends(get_crawl_service)]
-AdminAuthDep = Annotated[None, Depends(require_admin_token)]
-CrawlAuthDep = Annotated[None, Depends(require_scope("crawl"))]
-IndexAuthDep = Annotated[None, Depends(require_scope("index"))]
+ReadAuthDep = Annotated[AuthPrincipal, Depends(require_read_access)]
+AdminAuthDep = Annotated[AuthPrincipal, Depends(require_admin_token)]
+CrawlAuthDep = Annotated[AuthPrincipal, Depends(require_scope("crawl"))]
+IndexAuthDep = Annotated[AuthPrincipal, Depends(require_scope("index"))]

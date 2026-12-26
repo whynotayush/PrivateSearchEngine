@@ -282,11 +282,73 @@ def _light_german_stem(word: str) -> str:
     return w
 
 
-SUPPORTED_STEM_LANGUAGES = frozenset({"en", "es", "fr", "de"})
+def _light_portuguese_stem(word: str) -> str:
+    w = word.lower().strip()
+    if len(w) <= 3:
+        return w
+    for suffix in (
+        "amento",
+        "imento",
+        "acoes",
+        "icoes",
+        "acao",
+        "icao",
+        "mente",
+        "idades",
+        "idade",
+        "istas",
+        "ista",
+        "ando",
+        "endo",
+        "indo",
+        "ados",
+        "idos",
+        "ado",
+        "ido",
+        "es",
+        "os",
+        "as",
+    ):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+            return w[: -len(suffix)]
+    if w.endswith(("a", "e", "o", "s")) and len(w) >= 5:
+        return w[:-1]
+    return w
+
+
+def _light_italian_stem(word: str) -> str:
+    w = word.lower().strip()
+    if len(w) <= 3:
+        return w
+    for suffix in (
+        "azione",
+        "azioni",
+        "mento",
+        "menti",
+        "mente",
+        "atore",
+        "atori",
+        "ando",
+        "endo",
+        "ato",
+        "ito",
+        "uto",
+        "ica",
+        "ici",
+        "ico",
+    ):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+            return w[: -len(suffix)]
+    if w.endswith(("a", "e", "i", "o")) and len(w) >= 5:
+        return w[:-1]
+    return w
+
+
+SUPPORTED_STEM_LANGUAGES = frozenset({"en", "es", "fr", "de", "pt", "it"})
 
 
 def stem_word(word: str, language: str | None = "en") -> str:
-    """Dispatch word stemming by ISO language prefix (en, es, fr, de; fallback raw lowercase)."""
+    """Dispatch word stemming by ISO language prefix; never English-stem unrelated scripts."""
     lang = (language or "en").split("-", 1)[0].split("_", 1)[0].lower()
     if lang == "en":
         return porter_stem(word)
@@ -296,4 +358,8 @@ def stem_word(word: str, language: str | None = "en") -> str:
         return _light_french_stem(word)
     if lang == "de":
         return _light_german_stem(word)
+    if lang == "pt":
+        return _light_portuguese_stem(word)
+    if lang == "it":
+        return _light_italian_stem(word)
     return word.lower().strip()

@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import os
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.config import Settings
 from app.crawler.queue_backend import PersistentSQLQueue, RedisListQueue
-from app.database.models import Base, CrawlQueueItem, Document, Domain
+from app.database.models import CrawlQueueItem, Document, Domain
 from app.database.postgres_schema import generate_postgres_search_ddl
 from app.embeddings.pgvector_store import PgVectorStore
+from app.main import create_app
+from app.parser.html_parser import parse_html_document
 from app.retrieval.postgres_fts_retriever import PostgresFtsRetriever
 from app.security.rate_limiting import RedisRateLimitStore
 
@@ -25,7 +32,18 @@ def pg_session() -> Generator[Session, None, None]:
     if not PG_URL:
         pytest.skip("PSE_TEST_POSTGRES_URL not configured")
     engine = create_engine(PG_URL, future=True)
-    Base.metadata.create_all(engine)
+    # Exercise real portable Alembic migrations end-to-end against PostgreSQL
+    prev = os.environ.get("PSE_DATABASE_URL")
+    os.environ["PSE_DATABASE_URL"] = PG_URL
+    try:
+        cfg = Config("alembic.ini")
+        command.upgrade(cfg, "head")
+    finally:
+        if prev is None:
+            os.environ.pop("PSE_DATABASE_URL", None)
+        else:
+            os.environ["PSE_DATABASE_URL"] = prev
+
     ddl = generate_postgres_search_ddl(embedding_dimensions=8)
     with engine.begin() as conn:
         for stmt in ddl.split(";"):
@@ -60,11 +78,9 @@ def test_live_postgres_pgvector_fts_and_skip_locked_queue(pg_session: Session) -
     pg_session.add(doc)
     pg_session.flush()
 
-    # PostgresFtsRetriever
     fts_hits = PostgresFtsRetriever().search(pg_session, query_text="pgvector ranking")
     assert fts_hits and fts_hits[0][0] == doc.id
 
-    # PgVectorStore
     vec_store = PgVectorStore()
     vec_store.upsert_embedding(
         pg_session,
@@ -84,7 +100,6 @@ def test_live_postgres_pgvector_fts_and_skip_locked_queue(pg_session: Session) -
     assert sim_hits[0][1] > 0.95
     vec_store.delete_embedding(pg_session, doc.id)
 
-    # PersistentSQLQueue FOR UPDATE SKIP LOCKED path
     q = PersistentSQLQueue(pg_session)
     pg_session.query(CrawlQueueItem).delete()
     t1 = q.enqueue(
@@ -96,7 +111,39 @@ def test_live_postgres_pgvector_fts_and_skip_locked_queue(pg_session: Session) -
     assert q.pending_count() == 0
 
 
-def test_live_redis_queue_and_rate_limiter() -> None:
+def test_live_full_app_stack_on_postgres_and_redis(pg_session: Session) -> None:
+    if not PG_URL or not REDIS_URL:
+        pytest.skip("PSE_TEST_POSTGRES_URL and PSE_TEST_REDIS_URL required")
+    _ = pg_session  # ensures migrations & extensions are initialized
+    settings = Settings(
+        database_url=PG_URL,
+        admin_api_key="ci-pg-admin",
+        queue_backend="redis",
+        redis_url=REDIS_URL,
+        embedded_worker_enabled=False,
+        rate_limit_search_per_minute=200,
+    )
+    app = create_app(settings)
+    with app.state.container.db.session() as session:
+        app.state.container.document_indexer.index_parsed_page(
+            session,
+            parse_html_document(
+                "<html><title>Full Stack PG</title>"
+                "<body><p>PostgreSQL end-to-end backend adapter check.</p></body></html>",
+                base_url="https://fullstack.example.org/pg",
+            ),
+        )
+    with TestClient(app) as client:
+        h = client.get("/api/v1/health")
+        assert h.status_code == 200
+        assert h.json()["database_dialect"] == "postgresql"
+        s = client.post("/api/v1/search", json={"q": "adapter check", "private_mode": True})
+        assert s.status_code == 200
+        assert s.json()["total_results"] >= 1
+        assert "no-store" in s.headers.get("cache-control", "")
+
+
+def test_live_redis_queue_and_atomic_lua_rate_limiter() -> None:
     if not REDIS_URL:
         pytest.skip("PSE_TEST_REDIS_URL not configured")
     q = RedisListQueue(redis_url=REDIS_URL, queue_key="pse:ci:queue")
@@ -112,7 +159,7 @@ def test_live_redis_queue_and_rate_limiter() -> None:
 
     rl = RedisRateLimitStore(redis_url=REDIS_URL, window_seconds=60, key_prefix="pse:ci:rl")
     rl.reset()
-    assert rl.check("ci-client", "public", 2)[0] is True
-    assert rl.check("ci-client", "public", 2)[0] is True
-    assert rl.check("ci-client", "public", 2)[0] is False
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(pool.map(lambda _: rl.check("ci-race", "public", 5)[0], range(20)))
+    assert sum(results) == 5
     rl.reset()

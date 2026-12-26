@@ -2,6 +2,25 @@
 
 All notable changes to Private Search Engine are documented in this file.
 
+## [0.6.0] - 2026-12-26
+
+### Added
+- **Durable Crawl Worker & Queue Execution (`app/worker.py`, `app/crawler/queue_backend.py`, `app/api/routes/crawl.py`)**: Wired `PersistentSQLQueue` and `RedisListQueue` into real crawl execution with standalone `python -m app.worker` entrypoint, opt-in embedded worker (`PSE_EMBEDDED_WORKER_ENABLED=false` by default), thread-safe drain-on-cancel (`_run_thread_safe`), `pause`/`resume`/`stop` transitions, heartbeat leases, exponential backoff + jitter, dead-letter queue retry (`POST /api/v1/crawl/queue/retry-dlq`), worker telemetry (`GET /api/v1/crawl/workers`), queue snapshot (`GET /api/v1/crawl/queue`), and crash recovery (`recover_stale_jobs_and_queue`).
+- **Database Search-Backend Adapter & Portable Migrations (`app/database/backends.py`, `app/database/init_postgres.py`, `0005_v06_platform_upgrade.py`)**: Unified `FullTextBackend` (`SQLiteFullTextBackend` + `PostgresFullTextBackend`), fixed PG boolean/FTS portability in `0001`/`0004`, added explicit `migrate` and standalone `worker` services to `docker-compose.postgres.yml` with Redis AOF persistence and required `${PSE_POSTGRES_PASSWORD:?...}`.
+- **Deployment Modes, Scoped RBAC & Tenant Isolation (`app/security/auth.py`, `app/api/routes/auth_keys.py`, `app/api/routes/history.py`)**: Added `PSE_DEPLOYMENT_MODE` (`local` | `protected` | `multi_user`), enforced `read` scope on protected reads, `owner_id` tenant isolation across history/bookmarks/saved searches/sessions/collections/private docs/`QueryResultCache`, API key `expires_at` + atomic rotation (`POST /api/v1/admin/keys/{id}/rotate`), and `auth_failure` audit logging.
+- **Atomic Redis Lua Rate Limiter & Hardening (`app/security/rate_limiting.py`, `app/security/network_safety.py`, `app/logging_config.py`)**: Single Lua sliding-window script using Redis server `TIME`, explicit outage fallback (`memory`/`deny`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) SSRF blocking, log redaction for Bearer/query params, and security headers on early `400`/`413`/`429`/`500` responses.
+- **Unified Content Sources, Local Documents & Workspace (`app/ingestion/doc_parsers.py`, `app/api/routes/workspace.py`)**: Added Collections, Content Sources (RSS/Atom/sitemap/web/url/local_dir) + sync, safe local `.pdf`/`.docx`/`.md`/`.txt`/`.html` ingestion with ZIP-bomb and `PSE_LOCAL_INGEST_DIRS` path-traversal guards, Saved Searches, Bookmarks + export, Research Sessions, and Search Verticals (`all`/`web`/`news`/`documents`/`bookmarks`/`docs`).
+- **Extended Query Grammar & Multilingual Profiles (`app/retrieval/query_parser.py`, `app/indexing/language_profiles.py`, `stemmer.py`, `tokenizer.py`)**: Added `NOT`, `-intitle:`, `-inurl:`, `title:`, `intext:`, `exact:`, `before:`, `after:`, `filetype:`, `author:`, `collection:`, `source:`, `type:`, `NEAR/n`, fixed parenthesized query scanning, added `pt`/`it` light stemmers and `hi`/`bn`/`or` script-aware stopwords/matra preservation without English stemming, and fixed CJK bigram spans.
+- **Search Quality Lab & Verified Backups (`benchmarks/quality_lab.py`, `app/api/routes/index.py`)**: Added 48-doc / 12-train / 16-held-out 10-pipeline IR Quality Lab with `--check-regression` gate; upgraded SQLite backups with `0600` perms, `PRAGMA integrity_check`, SHA-256 `backup_records`, retention pruning, verify endpoint, and confirmation-gated staged restore (`POST /api/v1/index/restore`).
+- **Privacy-First Search, PWA `sw.js` v6, Frontend UI & Extension `v0.6.0`**: Opt-in `store_search_history=false` and `offline_cache_enabled=false` defaults, `POST /api/v1/search` (`Cache-Control: no-store, private`) Private Search Mode, Vertical tabs, `AdvancedSearchModal`, `WorkspaceModal`, `AdminDrawer` queue/worker/pause/resume/multi-scope/rotate/backup-verify UI (`10s` polling), `sw.js` v6 `Cache-Control`/TTL/cap/`SKIP_WAITING`, and extension `optional_host_permissions` + subpath-safe URLs + connection test + `!strict`.
+- **Supply Chain & CI Hardening (`.github/workflows/ci.yml`, `scripts/`)**: Pinned all GitHub Actions to verified 40-char commit SHAs, added `concurrency:` and `timeout-minutes:`, uploaded extension/SBOM artifacts + `SHA256SUMS.txt`, added full-app live PG+Redis test and Quality Lab regression gate.
+
+### Fixed
+- Eliminated `StaticPool` `:memory:` SQLite shutdown SIGSEGV by draining in-flight worker thread ops (`_run_thread_safe`) before closing DB connections and defaulting `PSE_EMBEDDED_WORKER_ENABLED=false`.
+- Prevented duplicate `CrawlQueueItem` insertion on crawl `pause` → `resume`.
+- Fixed `OnnxCrossEncoderReranker` 2D input feed shape via `WordPieceTokenizer.encode_pair()` and bounded `ProximityReranker` semantic boost scale.
+- Fixed `AdminDrawer` 2s polling self-DoS, `mintedKey` persistence on close, comma-splitting URLs, `App.tsx` `Enter` key guard and logo reset, `DocumentModal` delete confirmation, `extension/background.js` silent fetch errors, and React 19 `react-hooks/set-state-in-effect` violations.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

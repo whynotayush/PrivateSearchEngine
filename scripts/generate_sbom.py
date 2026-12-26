@@ -74,6 +74,15 @@ def parse_pnpm_lock(path: Path) -> list[dict[str, str]]:
     return components
 
 
+def _read_app_version() -> str:
+    pyproject = ROOT / "backend" / "pyproject.toml"
+    if pyproject.exists():
+        m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)
+        if m:
+            return m.group(1)
+    return "0.0.0"
+
+
 def build_sbom() -> dict[str, object]:
     components = sorted(
         [*parse_python_lock(PY_LOCK), *parse_pnpm_lock(PNPM_LOCK)],
@@ -88,7 +97,7 @@ def build_sbom() -> dict[str, object]:
             "component": {
                 "type": "application",
                 "name": "private-search-engine",
-                "version": "0.5.0",
+                "version": _read_app_version(),
             },
         },
         "components": components,

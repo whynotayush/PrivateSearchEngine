@@ -37,7 +37,7 @@ describe('App search workflow', () => {
           JSON.stringify({
             status: 'ok',
             app_name: 'Private Search Engine',
-            version: '0.1.0',
+            version: '0.6.0',
             database_ok: true,
             indexed_documents: 5,
             embeddings_enabled: false,
@@ -218,7 +218,7 @@ describe('App search workflow', () => {
           JSON.stringify({
             status: 'ok',
             app_name: 'Private Search Engine',
-            version: '0.1.0',
+            version: '0.6.0',
             database_ok: true,
             indexed_documents: 12,
             embeddings_enabled: false,
@@ -380,7 +380,7 @@ describe('App search workflow', () => {
     expect(screen.getByText(/force recompute all cached embedding vectors/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /compute pagerank/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /backup database/i })).toBeInTheDocument();
-    expect(screen.getByText('API Keys (RBAC)')).toBeInTheDocument();
+    expect(screen.getByText('API Keys (RBAC & Rotation)')).toBeInTheDocument();
     expect(screen.getByText('Admin Audit Log')).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Close operations drawer'));
 
@@ -419,7 +419,7 @@ describe('App search workflow', () => {
             JSON.stringify({
               status: 'ok',
               app_name: 'Private Search Engine',
-              version: '0.1.0',
+              version: '0.6.0',
               database_ok: true,
               indexed_documents: 1,
               embeddings_enabled: false,
@@ -514,7 +514,7 @@ describe('App search workflow', () => {
             JSON.stringify({
               status: 'ok',
               app_name: 'Private Search Engine',
-              version: '0.5.0',
+              version: '0.6.0',
               database_ok: true,
               indexed_documents: 3,
               embeddings_enabled: false,
@@ -635,5 +635,128 @@ describe('App search workflow', () => {
     expect(
       await screen.findByText(/Offline cache API is unavailable|Cleared offline cached/i),
     ).toBeInTheDocument();
+  });
+
+  it('supports Private Search Mode (POST), Vertical tabs, Advanced Builder, and Workspace modal', async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || 'GET';
+        calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+        if (url.includes('/api/v1/health')) {
+          return new Response(
+            JSON.stringify({
+              status: 'ok',
+              app_name: 'Private Search Engine',
+              version: '0.6.0',
+              database_ok: true,
+              indexed_documents: 4,
+              embeddings_enabled: false,
+              embeddings_available: false,
+              embedding_model: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/settings')) {
+          return new Response(
+            JSON.stringify({
+              default_search_mode: 'keyword',
+              default_page_size: 10,
+              max_page_size: 50,
+              bm25_k1: 1.2,
+              bm25_b: 0.75,
+              rrf_k: 60,
+              keyword_weight: 0.65,
+              semantic_weight: 0.35,
+              freshness_weight: 0.1,
+              safe_search_mode: 'moderate',
+              history_retention_days: 30,
+              store_search_history: false,
+              offline_cache_enabled: false,
+              embeddings_enabled: false,
+              embeddings_available: false,
+              embedding_model_name: 'BAAI/bge-small-en-v1.5',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/search')) {
+          return new Response(
+            JSON.stringify({
+              query: 'secret topic',
+              normalized_query: 'secret topic',
+              requested_mode: 'keyword',
+              effective_mode: 'keyword',
+              vertical: 'documents',
+              private_mode: method === 'POST',
+              total_results: 0,
+              page: 1,
+              page_size: 10,
+              total_pages: 0,
+              duration_ms: 1.0,
+              results: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (
+          url.includes('/api/v1/collections') ||
+          url.includes('/api/v1/sources') ||
+          url.includes('/api/v1/bookmarks') ||
+          url.includes('/api/v1/saved-searches') ||
+          url.includes('/api/v1/sessions')
+        ) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ query: '', suggestions: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    window.history.replaceState({}, '', '/');
+    render(<App />);
+
+    // Toggle Private Search Mode -> uses POST /api/v1/search and avoids URL mutation
+    fireEvent.click(screen.getByRole('button', { name: /^Private$/i }));
+    expect(await screen.findByText(/Private Search Mode enabled/i)).toBeInTheDocument();
+
+    const input = screen.getByLabelText('Search query');
+    fireEvent.change(input, { target: { value: 'secret topic' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.includes('/api/v1/search') && c.method === 'POST')).toBe(true);
+    });
+    expect(window.location.search).toBe('');
+
+    // Switch vertical tab to Documents
+    fireEvent.click(screen.getByRole('tab', { name: 'Documents' }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.url.includes('/api/v1/search') &&
+            c.method === 'POST' &&
+            Boolean(c.body?.includes('"vertical":"documents"')),
+        ),
+      ).toBe(true);
+    });
+
+    // Open Advanced Search Builder
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+    expect(await screen.findByText('Advanced Search & Query Grammar')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Close advanced search'));
+
+    // Open Workspace modal
+    fireEvent.click(screen.getByRole('button', { name: /workspace/i }));
+    expect(await screen.findByText('Research Workspace & Sources')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Close workspace'));
   });
 });

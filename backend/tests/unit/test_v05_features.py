@@ -150,7 +150,9 @@ def test_persistent_sql_queue_atomic_claim_and_stale_requeue() -> None:
         # Simulate stale worker crash
         row = session.get(CrawlQueueItem, int(t1))
         assert row is not None
-        row.updated_at = datetime.now(UTC) - timedelta(seconds=600)
+        stale_ts = datetime.now(UTC) - timedelta(seconds=600)
+        row.heartbeat_at = stale_ts
+        row.updated_at = stale_ts
         session.flush()
 
         assert q.requeue_stale(max_age_seconds=300) == 1

@@ -199,5 +199,10 @@ def test_anchor_text_reranker_related_queries_and_audit_log(test_settings: Setti
         actions = [e["action"] for e in entries]
         assert "settings_update" in actions
         assert "pagerank_recompute" in actions
+        assert "auth_failure" in actions
         assert test_settings.admin_api_key not in audit.text
-        assert all(e["actor_fingerprint"].startswith("sha256:") for e in entries)
+        assert all(
+            e["actor_fingerprint"].startswith("sha256:")
+            for e in entries
+            if e["action"] != "auth_failure"
+        )

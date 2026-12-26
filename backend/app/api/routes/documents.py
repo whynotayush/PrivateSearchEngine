@@ -6,7 +6,7 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request, status
 
-from app.api.dependencies import AdminAuthDep, ContainerDep
+from app.api.dependencies import AdminAuthDep, ContainerDep, ReadAuthDep
 from app.database.repositories import DocumentRepository
 from app.schemas.api import DocumentDetailSchema, DocumentHeadingSchema
 from app.services.audit import extract_actor_token, record_audit_event
@@ -15,11 +15,25 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 
 
 @router.get("/{document_id}", response_model=DocumentDetailSchema)
-def get_document(document_id: int, container: ContainerDep) -> DocumentDetailSchema:
+def get_document(
+    document_id: int,
+    container: ContainerDep,
+    principal: ReadAuthDep,
+) -> DocumentDetailSchema:
     """Inspect indexed metadata and extracted text for a specific document ID."""
     with container.db.session() as session:
         doc = DocumentRepository(session).get_by_id(document_id)
         if doc is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Document {document_id} not found.",
+            )
+        if (
+            container.settings.deployment_mode == "multi_user"
+            and doc.owner_id is not None
+            and doc.owner_id != principal.owner_id
+            and "admin" not in principal.scopes
+        ):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Document {document_id} not found.",
@@ -43,11 +57,19 @@ def get_document(document_id: int, container: ContainerDep) -> DocumentDetailSch
             headings=headings,
             language=doc.language,
             author=doc.author,
+            publisher=doc.publisher,
+            doc_type=doc.doc_type or "web",
+            file_type=doc.file_type,
+            programming_lang=doc.programming_lang,
+            source_id=doc.source_id,
+            collection_id=doc.collection_id,
+            content_hash=doc.content_hash or "",
             published_at=doc.published_at,
             http_status=doc.http_status,
             word_count=doc.word_count,
             token_count=doc.token_count,
             is_duplicate_of_id=doc.is_duplicate_of_id,
+            is_cached_extract=True,
             crawled_at=doc.crawled_at,
             indexed_at=doc.indexed_at,
         )
@@ -60,8 +82,8 @@ def delete_document(
     container: ContainerDep,
     _: AdminAuthDep,
 ) -> None:
-    """Delete a document from storage, custom inverted index, and SQLite FTS5 (admin only)."""
-    with container.db.session() as session:
+    """Delete a document from storage, custom inverted index, and full-text backend (admin only)."""
+    with container.ingest_lock, container.db.session() as session:
         deleted = container.index_manager.delete_document(session, document_id)
         if deleted:
             record_audit_event(
@@ -75,3 +97,4 @@ def delete_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Document {document_id} not found.",
         )
+    container.bump_corpus_revision()

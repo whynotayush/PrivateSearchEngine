@@ -49,6 +49,7 @@ class IsolatedJsRendererClient:
         timeout_seconds: float = 15.0,
         max_response_bytes: int = 2_097_152,
         allow_loopback_in_tests: bool = False,
+        auth_token: str = "",
         resolver: DNSResolver | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -59,6 +60,7 @@ class IsolatedJsRendererClient:
         self.timeout_seconds = timeout_seconds
         self.max_response_bytes = max_response_bytes
         self.allow_loopback_in_tests = allow_loopback_in_tests
+        self.auth_token = auth_token.strip()
         self.resolver = resolver
         self.transport = transport
 
@@ -74,6 +76,9 @@ class IsolatedJsRendererClient:
         except UnsafeTargetError as exc:
             raise JsRendererError(f"Blocked unsafe render target: {exc}") from exc
 
+        headers = {"Accept": "text/html,application/xhtml+xml"}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
         async with httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
@@ -85,7 +90,7 @@ class IsolatedJsRendererClient:
                     "POST",
                     f"{self.endpoint_url}/render",
                     json={"url": validated.url},
-                    headers={"Accept": "text/html,application/xhtml+xml"},
+                    headers=headers,
                 ) as response:
                     if response.status_code < 200 or response.status_code >= 300:
                         raise JsRendererError(

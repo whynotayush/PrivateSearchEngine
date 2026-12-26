@@ -22,12 +22,12 @@ from app.retrieval.result_merger import merge_with_rrf
 from app.retrieval.semantic_retriever import SemanticRetriever
 
 _FILTER_TOKEN_RE = re.compile(
-    r'(?:^|\s)-?(?:site|domain|lang|intitle|inurl):(?:"[^"]*"|[^\s)]+)',
+    r'(?:^|\s)-?(?:site|domain|lang|intitle|title|inurl|intext|exact|author|collection|source|type|filetype|before|after):(?:"[^"]*"|[^\s)]+)',
     re.IGNORECASE,
 )
 _NEG_PHRASE_RE = re.compile(r'(?:^|\s)-"[^"]*"')
-_NEG_TERM_RE = re.compile(r"(?:^|\s)-[^\s)]+")
-_BOOL_OP_RE = re.compile(r"\b(?:AND|OR)\b")
+_NEG_TERM_RE = re.compile(r"(?:^|\s|\()-([^\s)]+)")
+_BOOL_OP_RE = re.compile(r"\b(?:AND|OR|NOT|NEAR/\d{1,2})\b")
 
 
 def _build_semantic_query(parsed_query: ParsedQuery) -> str:
@@ -71,9 +71,11 @@ class HybridRetriever:
         strict_boolean = (
             parsed_query.has_explicit_and
             or parsed_query.has_explicit_or
+            or bool(parsed_query.must_terms)
             or bool(parsed_query.exact_phrases)
             or bool(parsed_query.exact_phrase_offsets)
             or bool(parsed_query.prefix_terms)
+            or bool(parsed_query.near_clauses)
         )
         if strict_boolean and kw_hits is not None:
             allowed_ids = {c.document.id for c in kw_hits}
@@ -87,7 +89,14 @@ class HybridRetriever:
             or parsed_query.excluded_phrase_offsets
             or parsed_query.excluded_domains
             or parsed_query.title_terms
+            or parsed_query.excluded_title_terms
             or parsed_query.url_terms
+            or parsed_query.excluded_url_terms
+            or parsed_query.file_types
+            or parsed_query.author_query
+            or parsed_query.doc_type
+            or parsed_query.before_date
+            or parsed_query.after_date
         )
         if not has_exclusions:
             return candidates
@@ -165,8 +174,9 @@ class HybridRetriever:
                     "keyword",
                 )
             sem_only = self.semantic_retriever.retrieve(session, semantic_query, filters)
+            kw_constraint = self.keyword_retriever.retrieve(session, parsed_query, filters)
             return (
-                self._filter_semantic_candidates(session, sem_only, parsed_query, None),
+                self._filter_semantic_candidates(session, sem_only, parsed_query, kw_constraint),
                 "semantic",
             )
 

@@ -82,7 +82,7 @@ def _build_mock_site_transport() -> httpx.MockTransport:
 def test_full_crawl_index_search_and_admin_api_flow(test_settings: Settings) -> None:
     public_resolver = lambda _h, _p: [ipaddress.ip_address("93.184.216.34")]  # noqa: E731
     app = create_app(
-        test_settings,
+        test_settings.model_copy(update={"store_search_history": True}),
         crawler_transport=_build_mock_site_transport(),
         crawler_resolver=public_resolver,
     )

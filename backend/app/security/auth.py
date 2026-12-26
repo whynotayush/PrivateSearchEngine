@@ -1,4 +1,4 @@
-"""Constant-time admin token and scoped multi-user API key RBAC auth (fail-closed)."""
+"""Constant-time admin token, scoped RBAC API key auth, and tenant principal resolution."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -16,6 +17,17 @@ from app.config import Settings, get_settings
 from app.database.models import ApiKey
 
 VALID_SCOPES = frozenset({"read", "crawl", "index", "admin"})
+
+
+@dataclass(frozen=True, slots=True)
+class AuthPrincipal:
+    """Authenticated caller identity passed to routes for RBAC & tenant isolation."""
+
+    owner_id: str = "default"
+    scopes: frozenset[str] = frozenset({"read"})
+    key_id: int | None = None
+    is_bootstrap: bool = False
+    authenticated: bool = False
 
 
 def hash_api_key(raw_key: str) -> str:
@@ -33,6 +45,13 @@ def extract_bearer_token(authorization: str | None) -> str | None:
     return token.strip()
 
 
+def _resolve_token(x_admin_token: str | None, authorization: str | None) -> str | None:
+    cleaned = x_admin_token.strip() if x_admin_token else ""
+    if cleaned:
+        return cleaned
+    return extract_bearer_token(authorization)
+
+
 def _resolve_runtime_settings(request: Request) -> Settings:
     container = getattr(request.app.state, "container", None)
     if container is not None and isinstance(container.settings, Settings):
@@ -40,13 +59,25 @@ def _resolve_runtime_settings(request: Request) -> Settings:
     return get_settings()
 
 
-def _has_active_api_keys(request: Request) -> bool:
+def _audit_auth_failure(request: Request, *, required_scope: str, reason: str) -> None:
     container = getattr(request.app.state, "container", None)
     if container is None:
-        return False
-    with container.db.session() as session:
-        existing = session.scalar(select(ApiKey.id).where(ApiKey.is_active.is_(True)).limit(1))
-        return existing is not None
+        return
+    try:
+        from app.services.audit import record_audit_event
+
+        with container.db.session() as session:
+            record_audit_event(
+                session,
+                action="auth_failure",
+                target=request.url.path[:255],
+                actor_token=None,
+                status="denied",
+                detail=f"scope={required_scope}; reason={reason}"[:250],
+            )
+    except Exception:
+        # Never block auth rejection if audit write fails
+        return
 
 
 def _verify_credentials(
@@ -54,55 +85,101 @@ def _verify_credentials(
     *,
     provided: str | None,
     required_scope: str,
-) -> None:
+) -> AuthPrincipal:
     settings = _resolve_runtime_settings(request)
     expected = settings.admin_api_key.strip()
-    has_db_keys = _has_active_api_keys(request)
+    container = getattr(request.app.state, "container", None)
+
+    has_db_keys = False
+    matched_row: ApiKey | None = None
+    now = datetime.now(UTC)
+    if container is not None:
+        digest = hash_api_key(provided) if provided else None
+        with container.db.session() as session:
+            has_db_keys = (
+                session.scalar(select(ApiKey.id).where(ApiKey.is_active.is_(True)).limit(1))
+                is not None
+            )
+            if digest is not None and has_db_keys:
+                matched_row = session.scalar(
+                    select(ApiKey).where(ApiKey.key_hash == digest, ApiKey.is_active.is_(True))
+                )
+                if matched_row is not None and hmac.compare_digest(matched_row.key_hash, digest):
+                    exp = matched_row.expires_at
+                    if exp is not None:
+                        exp_utc = exp if exp.tzinfo is not None else exp.replace(tzinfo=UTC)
+                        if exp_utc <= now:
+                            matched_row = None
+                        else:
+                            matched_row.last_used_at = now
+                    else:
+                        # Update last_used_at at most once every 60s to avoid write amplification
+                        last = matched_row.last_used_at
+                        last_utc = (
+                            last.replace(tzinfo=UTC)
+                            if (last is not None and last.tzinfo is None)
+                            else last
+                        )
+                        if last_utc is None or (now - last_utc).total_seconds() >= 60:
+                            matched_row.last_used_at = now
+                    if matched_row is not None:
+                        session.expunge(matched_row)
+                else:
+                    matched_row = None
+
     if not expected and not has_db_keys:
+        _audit_auth_failure(request, required_scope=required_scope, reason="unconfigured")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Administrative endpoints are disabled until PSE_ADMIN_API_KEY is configured.",
         )
 
     if not provided:
+        _audit_auth_failure(request, required_scope=required_scope, reason="missing_token")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing administrative authentication token.",
+            detail="Missing authentication token.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
     if expected and hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
-        return
+        return AuthPrincipal(
+            owner_id="default",
+            scopes=VALID_SCOPES,
+            key_id=None,
+            is_bootstrap=True,
+            authenticated=True,
+        )
 
-    container = getattr(request.app.state, "container", None)
-    if container is not None and has_db_keys:
-        digest = hash_api_key(provided)
-        with container.db.session() as session:
-            row = session.scalar(
-                select(ApiKey).where(ApiKey.key_hash == digest, ApiKey.is_active.is_(True))
+    if matched_row is not None:
+        try:
+            raw_scopes = json.loads(matched_row.scopes_json or "[]")
+            scopes = frozenset(str(s).lower() for s in raw_scopes if isinstance(s, str))
+        except (TypeError, json.JSONDecodeError):
+            scopes = frozenset()
+        if "admin" in scopes or required_scope in scopes:
+            return AuthPrincipal(
+                owner_id=matched_row.owner_id or "default",
+                scopes=scopes,
+                key_id=matched_row.id,
+                is_bootstrap=False,
+                authenticated=True,
             )
-            if row is not None and hmac.compare_digest(row.key_hash, digest):
-                try:
-                    raw_scopes = json.loads(row.scopes_json or "[]")
-                    scopes = {str(s).lower() for s in raw_scopes if isinstance(s, str)}
-                except (TypeError, json.JSONDecodeError):
-                    scopes = set()
-                if "admin" in scopes or required_scope in scopes:
-                    row.last_used_at = datetime.now(UTC)
-                    return
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"API key lacks required scope '{required_scope}'.",
-                )
+        _audit_auth_failure(request, required_scope=required_scope, reason="insufficient_scope")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"API key lacks required scope '{required_scope}'.",
+        )
 
+    _audit_auth_failure(request, required_scope=required_scope, reason="invalid_token")
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="Invalid administrative authentication token.",
+        detail="Invalid authentication token.",
     )
 
 
-def require_scope(scope: str) -> Callable[..., None]:
-    """Create a FastAPI dependency enforcing a specific RBAC scope."""
+def require_scope(scope: str) -> Callable[..., AuthPrincipal]:
+    """Create a FastAPI dependency enforcing a specific RBAC scope and returning principal."""
     if scope not in VALID_SCOPES:
         raise ValueError(f"Unsupported scope: {scope}")
 
@@ -110,18 +187,33 @@ def require_scope(scope: str) -> Callable[..., None]:
         request: Request,
         x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
         authorization: Annotated[str | None, Header(alias="Authorization")] = None,
-    ) -> None:
-        provided = x_admin_token.strip() if x_admin_token else extract_bearer_token(authorization)
-        _verify_credentials(request, provided=provided, required_scope=scope)
+    ) -> AuthPrincipal:
+        provided = _resolve_token(x_admin_token, authorization)
+        return _verify_credentials(request, provided=provided, required_scope=scope)
 
     return _checker
+
+
+def require_read_access(
+    request: Request,
+    x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+) -> AuthPrincipal:
+    """Enforce read scope in protected/multi_user modes; allow anonymous default in local mode."""
+    settings = _resolve_runtime_settings(request)
+    provided = _resolve_token(x_admin_token, authorization)
+    if settings.deployment_mode == "local" and not provided:
+        return AuthPrincipal(owner_id="default", scopes=frozenset({"read"}), authenticated=False)
+    if provided:
+        return _verify_credentials(request, provided=provided, required_scope="read")
+    return _verify_credentials(request, provided=None, required_scope="read")
 
 
 def require_admin_token(
     request: Request,
     x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
-) -> None:
+) -> AuthPrincipal:
     """Verify bootstrap admin key or an active DB API key carrying 'admin' scope."""
-    provided = x_admin_token.strip() if x_admin_token else extract_bearer_token(authorization)
-    _verify_credentials(request, provided=provided, required_scope="admin")
+    provided = _resolve_token(x_admin_token, authorization)
+    return _verify_credentials(request, provided=provided, required_scope="admin")

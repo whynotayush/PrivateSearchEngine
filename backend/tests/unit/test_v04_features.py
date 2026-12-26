@@ -36,6 +36,30 @@ class _FakeRedis:
             return None
         return bucket.pop(0)
 
+    def lmove(self, source: str, dest: str, src_side: str, dst_side: str) -> str | None:
+        bucket = self._lists.get(source)
+        if not bucket:
+            return None
+        val = bucket.pop(0) if src_side == "LEFT" else bucket.pop()
+        target = self._lists.setdefault(dest, [])
+        if dst_side == "LEFT":
+            target.insert(0, val)
+        else:
+            target.append(val)
+        return val
+
+    def lrem(self, key: str, count: int, value: str) -> int:
+        bucket = self._lists.get(key, [])
+        removed = 0
+        kept: list[str] = []
+        for item in bucket:
+            if item == value and (count == 0 or removed < abs(count)):
+                removed += 1
+            else:
+                kept.append(item)
+        self._lists[key] = kept
+        return removed
+
     def llen(self, key: str) -> int:
         return len(self._lists.get(key, []))
 

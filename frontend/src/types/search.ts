@@ -1,4 +1,5 @@
 export type SearchMode = 'keyword' | 'semantic' | 'hybrid';
+export type SearchVertical = 'all' | 'web' | 'news' | 'documents' | 'bookmarks' | 'docs';
 export type SortOrder = 'relevance' | 'date';
 export type SafeSearchMode = 'off' | 'moderate' | 'strict';
 export type RerankerMode = 'none' | 'proximity' | 'onnx_cross_encoder';
@@ -54,6 +55,12 @@ export interface SearchResultItem {
   meta_description: string;
   language: string | null;
   author: string | null;
+  publisher?: string | null;
+  doc_type?: string;
+  file_type?: string | null;
+  programming_lang?: string | null;
+  source_id?: number | null;
+  collection_id?: number | null;
   published_at: string | null;
   crawled_at: string;
   word_count: number;
@@ -83,6 +90,9 @@ export interface SearchResponse {
   normalized_query: string;
   requested_mode: string;
   effective_mode: string;
+  vertical?: SearchVertical;
+  private_mode?: boolean;
+  cached?: boolean;
   total_results: number;
   collapsed_count?: number;
   page: number;
@@ -118,11 +128,19 @@ export interface DocumentDetail {
   headings: Array<{ level: number; text: string }>;
   language: string | null;
   author: string | null;
+  publisher?: string | null;
+  doc_type?: string;
+  file_type?: string | null;
+  programming_lang?: string | null;
+  source_id?: number | null;
+  collection_id?: number | null;
+  content_hash?: string;
   published_at: string | null;
   http_status: number;
   word_count: number;
   token_count: number;
   is_duplicate_of_id: number | null;
+  is_cached_extract?: boolean;
   crawled_at: string;
   indexed_at: string | null;
 }
@@ -131,6 +149,9 @@ export interface HealthResponse {
   status: 'ok' | 'degraded';
   app_name: string;
   version: string;
+  deployment_mode?: string;
+  queue_backend?: string;
+  database_dialect?: string;
   database_ok: boolean;
   indexed_documents: number;
   embeddings_enabled: boolean;
@@ -171,6 +192,8 @@ export interface ApplicationSettings {
   reranker_top_k?: number;
   safe_search_mode: SafeSearchMode;
   history_retention_days: number;
+  store_search_history?: boolean;
+  offline_cache_enabled?: boolean;
   embeddings_enabled: boolean;
   embeddings_available: boolean;
   embedding_model_name: string;
@@ -213,6 +236,10 @@ export interface CrawlJob {
   pages_failed: number;
   error_summary: string | null;
   stop_requested: boolean;
+  paused?: boolean;
+  worker_id?: string | null;
+  heartbeat_at?: string | null;
+  collection_id?: number | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -243,6 +270,99 @@ export interface BackupResponse {
   filename: string;
   size_bytes: number;
   sha256: string;
+  verified?: boolean;
+  integrity_note?: string;
+  created_at: string;
+}
+
+export interface QueueItem {
+  id: number;
+  crawl_job_id: number | null;
+  url: string;
+  domain_host: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  worker_id: string | null;
+  last_error: string | null;
+  created_at: string;
+}
+
+export interface QueueSnapshot {
+  backend: string;
+  pending: number;
+  claimed: number;
+  done: number;
+  dead_letter: number;
+  items: QueueItem[];
+}
+
+export interface WorkerHeartbeat {
+  worker_id: string;
+  hostname: string;
+  queue_backend: string;
+  active_jobs: number;
+  status: string;
+  last_heartbeat_at: string;
+}
+
+export interface CollectionItem {
+  id: number;
+  name: string;
+  description: string;
+  owner_id: string;
+  is_public: boolean;
+  retention_days: number;
+  document_count: number;
+  source_count: number;
+  created_at: string;
+}
+
+export interface ContentSourceItem {
+  id: number;
+  name: string;
+  source_type: string;
+  locator: string;
+  collection_id: number | null;
+  allowed_domains: string[];
+  enabled: boolean;
+  schedule_minutes: number;
+  last_synced_at: string | null;
+  last_error: string | null;
+  doc_count: number;
+  status: string;
+  owner_id: string;
+  created_at: string;
+}
+
+export interface SavedSearchItem {
+  id: number;
+  name: string;
+  query_text: string;
+  mode: string;
+  filters: Record<string, unknown>;
+  collection_id: number | null;
+  owner_id: string;
+  created_at: string;
+}
+
+export interface BookmarkItem {
+  id: number;
+  document_id: number | null;
+  url: string;
+  title: string;
+  notes: string;
+  collection_id: number | null;
+  owner_id: string;
+  created_at: string;
+}
+
+export interface ResearchSessionItem {
+  id: number;
+  name: string;
+  description: string;
+  queries: string[];
+  owner_id: string;
   created_at: string;
 }
 
@@ -261,7 +381,9 @@ export interface ApiKeyInfo {
   name: string;
   key_prefix: string;
   scopes: string[];
+  owner_id?: string;
   is_active: boolean;
+  expires_at?: string | null;
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
@@ -274,6 +396,10 @@ export interface ApiKeyCreated extends ApiKeyInfo {
 export interface SearchQueryParams {
   q: string;
   mode?: SearchMode;
+  vertical?: SearchVertical;
+  collection_id?: number;
+  source_id?: number;
+  file_type?: string;
   page?: number;
   page_size?: number;
   domain?: string;
@@ -284,4 +410,5 @@ export interface SearchQueryParams {
   safe_search?: SafeSearchMode;
   max_per_domain?: number;
   explain?: boolean;
+  private_mode?: boolean;
 }

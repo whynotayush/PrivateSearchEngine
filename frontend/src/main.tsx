@@ -13,7 +13,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
           if (!worker) return;
           worker.addEventListener('statechange', () => {
             if (worker.state === 'installed' && navigator.serviceWorker.controller) {
-              window.dispatchEvent(new CustomEvent('pse-sw-update'));
+              window.dispatchEvent(new CustomEvent('pse-sw-update', { detail: { worker } }));
             }
           });
         });

@@ -11,9 +11,29 @@
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         return DEFAULT_BASE_URL;
       }
-      return parsed.origin;
+      const cleanPath = parsed.pathname.replace(/\/+$/, '');
+      return `${parsed.origin}${cleanPath}`;
     } catch {
       return DEFAULT_BASE_URL;
+    }
+  }
+
+  function setStatusBadge(text, color) {
+    if (!api.action || !api.action.setBadgeText) return;
+    try {
+      api.action.setBadgeText({ text });
+      if (api.action.setBadgeBackgroundColor) {
+        api.action.setBadgeBackgroundColor({ color });
+      }
+      setTimeout(() => {
+        try {
+          api.action.setBadgeText({ text: '' });
+        } catch {
+          // ignore
+        }
+      }, 4000);
+    } catch {
+      // Badge updates optional in restricted contexts
     }
   }
 
@@ -54,14 +74,17 @@
       registerMenus();
     });
   }
+  if (api.runtime && api.runtime.onStartup) {
+    api.runtime.onStartup.addListener(() => {
+      registerMenus();
+    });
+  }
 
   if (api.omnibox && api.omnibox.onInputEntered) {
     api.omnibox.onInputEntered.addListener(async (text, disposition) => {
       const { baseUrl } = await readConfig();
       const cleaned = String(text || '').trim();
-      const target = cleaned
-        ? `${baseUrl}/?q=${encodeURIComponent(cleaned)}`
-        : `${baseUrl}/`;
+      const target = cleaned ? `${baseUrl}/?q=${encodeURIComponent(cleaned)}` : `${baseUrl}/`;
       if (disposition === 'currentTab' && api.tabs && api.tabs.update) {
         api.tabs.update({ url: target });
       } else if (api.tabs && api.tabs.create) {
@@ -86,6 +109,7 @@
           return;
         }
         if (!crawlKey) {
+          setStatusBadge('KEY', '#d97706');
           if (api.runtime && api.runtime.openOptionsPage) {
             api.runtime.openOptionsPage();
           }
@@ -93,7 +117,7 @@
         }
         try {
           const parsedTarget = new URL(candidateUrl);
-          await fetch(`${baseUrl}/api/v1/crawl/jobs`, {
+          const resp = await fetch(`${baseUrl}/api/v1/crawl/jobs`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -108,8 +132,13 @@
               run_immediately: false,
             }),
           });
+          if (resp.ok) {
+            setStatusBadge('OK', '#16a34a');
+          } else {
+            setStatusBadge(String(resp.status), '#dc2626');
+          }
         } catch {
-          // Silently avoid leaking token or crashing service worker on offline host
+          setStatusBadge('ERR', '#dc2626');
         }
       }
     });

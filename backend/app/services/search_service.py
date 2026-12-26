@@ -62,16 +62,23 @@ class SearchService:
         *,
         q: str,
         mode: str | None = None,
+        vertical: str = "all",
+        collection_id: int | None = None,
+        source_id: int | None = None,
+        file_type: str | None = None,
         page: int = 1,
         page_size: int | None = None,
         domain: str | None = None,
         language: str | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
-        sort: str = "relevance",
+        sort: str | None = None,
         safe_search: str | None = None,
         max_per_domain: int = 0,
         explain: bool = True,
+        private_mode: bool = False,
+        owner_id: str = "default",
+        enforce_tenant: bool = False,
     ) -> SearchResponseSchema:
         """Execute a search request and return paginated, ranked results with safe snippets."""
         started = time.perf_counter()
@@ -80,13 +87,16 @@ class SearchService:
         bangs = parse_local_bangs(q)
         effective_q = bangs.cleaned_query or q
         mode = mode or bangs.mode
-        sort = bangs.sort or sort
+        resolved_sort = sort if sort is not None else (bangs.sort or "relevance")
         safe_search = safe_search or bangs.safe_search
         language = language or bangs.language
+        effective_vertical = (vertical or "all").lower().strip()
 
         parsed = parse_search_query(effective_q, self.container.analyzer)
         effective_domain = validate_domain_filter(domain) or parsed.inline_domain
         effective_lang = validate_language_filter(language) or parsed.inline_language
+        inline_ft = parsed.file_types[0] if parsed.file_types else ""
+        effective_file_type = (file_type or inline_ft).lower().lstrip(".") or None
 
         with self.container.db.session() as session:
             app_settings = SettingsRepository(session).get_or_create(self.container.settings)
@@ -96,12 +106,60 @@ class SearchService:
             )
             resolved_safe_search = safe_search or app_settings.safe_search_mode
 
+            ranking_sig = (
+                f"{app_settings.bm25_k1}:{app_settings.bm25_b}:{app_settings.rrf_k}:"
+                f"{app_settings.keyword_weight}:{app_settings.semantic_weight}:"
+                f"{app_settings.freshness_weight}:{app_settings.pagerank_weight}:"
+                f"{app_settings.anchor_weight}:{app_settings.reranker_mode}:{app_settings.reranker_top_k}"
+            )
+            cache_key = ""
+            if not private_mode:
+                cache_key = self.container.query_cache.build_key(
+                    corpus_revision=self.container.corpus_revision,
+                    owner_id=owner_id if enforce_tenant else "__public__",
+                    query=parsed.raw_query,
+                    mode=requested_mode,
+                    vertical=effective_vertical,
+                    filters={
+                        "d": effective_domain,
+                        "l": effective_lang,
+                        "df": date_from.isoformat() if date_from else None,
+                        "dt": date_to.isoformat() if date_to else None,
+                        "s": resolved_sort,
+                        "ss": resolved_safe_search,
+                        "cid": collection_id,
+                        "sid": source_id,
+                        "ft": effective_file_type,
+                    },
+                    ranking_signature=ranking_sig,
+                    model_version=app_settings.embedding_model_name
+                    if app_settings.embeddings_enabled
+                    else "none",
+                    page=page,
+                    page_size=resolved_page_size,
+                    max_per_domain=max_per_domain,
+                    explain=explain,
+                )
+                cached_resp = self.container.query_cache.get(cache_key)
+                if isinstance(cached_resp, SearchResponseSchema):
+                    duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+                    self.container.metrics.record_search(cached_resp.effective_mode, duration_ms)
+                    return cached_resp.model_copy(
+                        update={"cached": True, "duration_ms": duration_ms}
+                    )
+
             filters = SearchFilters(
                 domain=effective_domain,
                 language=effective_lang,
                 date_from=date_from,
                 date_to=date_to,
                 safe_search=resolved_safe_search,
+                vertical=effective_vertical,
+                collection_id=collection_id,
+                source_id=source_id,
+                file_type=effective_file_type,
+                owner_id=owner_id,
+                enforce_tenant=enforce_tenant,
             )
 
             retriever = self.container.build_retriever(app_settings)
@@ -113,7 +171,7 @@ class SearchService:
             )
 
             reranker = self.container.build_reranker(app_settings.reranker_mode)
-            if reranker is not None and sort == "relevance" and len(candidates) > 1:
+            if reranker is not None and resolved_sort == "relevance" and len(candidates) > 1:
                 candidates = reranker.rerank(
                     session,
                     query_text=parsed.raw_query,
@@ -122,7 +180,7 @@ class SearchService:
                     top_k=app_settings.reranker_top_k,
                 )
 
-            if sort == "date":
+            if resolved_sort == "date":
                 candidates.sort(
                     key=lambda c: (_sort_timestamp(c), c.score),
                     reverse=True,
@@ -252,6 +310,12 @@ class SearchService:
                         meta_description=doc.meta_description,
                         language=doc.language,
                         author=doc.author,
+                        publisher=doc.publisher,
+                        doc_type=doc.doc_type or "web",
+                        file_type=doc.file_type,
+                        programming_lang=doc.programming_lang,
+                        source_id=doc.source_id,
+                        collection_id=doc.collection_id,
                         published_at=doc.published_at,
                         crawled_at=doc.crawled_at,
                         word_count=doc.word_count,
@@ -274,7 +338,8 @@ class SearchService:
                 else None
             )
 
-            if parsed.raw_query:
+            should_store_history = (not private_mode) and bool(app_settings.store_search_history)
+            if parsed.raw_query and should_store_history:
                 HistoryRepository(session).record_search(
                     query_text=parsed.raw_query,
                     normalized_query=parsed.normalized_query or parsed.raw_query.lower(),
@@ -286,17 +351,23 @@ class SearchService:
                         "language": effective_lang,
                         "date_from": date_from.isoformat() if date_from else None,
                         "date_to": date_to.isoformat() if date_to else None,
-                        "sort": sort,
+                        "sort": resolved_sort,
                         "safe_search": resolved_safe_search,
+                        "vertical": effective_vertical,
                     },
-                    store_history=self.container.settings.store_search_history,
+                    store_history=should_store_history,
+                    owner_id=owner_id,
+                    retention_days=app_settings.history_retention_days,
                 )
 
-        return SearchResponseSchema(
+        response = SearchResponseSchema(
             query=parsed.raw_query,
             normalized_query=parsed.normalized_query,
             requested_mode=requested_mode,
             effective_mode=effective_mode,
+            vertical=effective_vertical,
+            private_mode=private_mode,
+            cached=False,
             total_results=total_results,
             collapsed_count=collapsed_count,
             page=page,
@@ -309,8 +380,18 @@ class SearchService:
             facets=facets,
             results=results,
         )
+        if not private_mode and cache_key:
+            self.container.query_cache.set(cache_key, response)
+        return response
 
-    def suggest(self, *, q: str, limit: int = 8) -> SuggestResponseSchema:
+    def suggest(
+        self,
+        *,
+        q: str,
+        limit: int = 8,
+        owner_id: str = "default",
+        private_mode: bool = False,
+    ) -> SuggestResponseSchema:
         """Suggest completions from local query history and indexed vocabulary terms."""
         cleaned = sanitize_text_input(q, max_length=128)
         if not cleaned:
@@ -319,17 +400,24 @@ class SearchService:
         suggestions: list[SuggestItemSchema] = []
         seen: set[str] = set()
         with self.container.db.session() as session:
-            for item in HistoryRepository(session).suggest_from_history(cleaned, limit=limit):
-                key = item.lower()
-                if key not in seen:
-                    seen.add(key)
-                    suggestions.append(SuggestItemSchema(text=item, source="history"))
+            app_settings = SettingsRepository(session).get_or_create(self.container.settings)
+            if not private_mode and app_settings.store_search_history:
+                for item in HistoryRepository(session).suggest_from_history(
+                    cleaned,
+                    limit=limit,
+                    owner_id=owner_id,
+                    retention_days=app_settings.history_retention_days,
+                ):
+                    key = item.lower()
+                    if key not in seen:
+                        seen.add(key)
+                        suggestions.append(SuggestItemSchema(text=item, source="history"))
 
             remaining = max(0, limit - len(suggestions))
             if remaining > 0:
                 last_word = cleaned.split()[-1]
                 prefix_base = " ".join(cleaned.split()[:-1])
-                surface_terms = self.container.fts_index.suggest_surface_terms(
+                surface_terms = self.container.ft_backend.suggest_surface_terms(
                     session, last_word, limit=remaining * 2
                 )
                 vocab_terms = (
@@ -381,6 +469,7 @@ class CrawlService:
             blocked_domains = frozenset(json.loads(job.blocked_domains_json))
             max_depth = job.max_depth
             max_pages = job.max_pages
+            collection_id = job.collection_id
 
         policy = CrawlPolicy(
             max_depth=max_depth,
@@ -404,6 +493,7 @@ class CrawlService:
                 timeout_seconds=self.container.settings.crawler_timeout_seconds,
                 max_response_bytes=self.container.settings.crawler_max_response_bytes,
                 allow_loopback_in_tests=self.container.settings.crawler_allow_loopback_in_tests,
+                auth_token=self.container.settings.js_renderer_token,
                 resolver=self.container.crawler_resolver,
             )
             if self.container.settings.js_renderer_url.strip()
@@ -424,7 +514,7 @@ class CrawlService:
 
             assert isinstance(fetch_result, FetchResult)
             parsed = parse_html_document(fetch_result.html, base_url=fetch_result.final_url)
-            with self.container.db.session() as session:
+            with self.container.ingest_lock, self.container.db.session() as session:
                 doc = self.container.document_indexer.index_parsed_page(
                     session,
                     parsed,
@@ -432,6 +522,7 @@ class CrawlService:
                     domain_id=domain_id,
                     etag=fetch_result.etag,
                     last_modified=fetch_result.last_modified,
+                    collection_id=collection_id,
                 )
                 emb_status = self.container.model_manager.status()
                 if emb_status.enabled and emb_status.available:
@@ -440,6 +531,7 @@ class CrawlService:
                     )
                     if updated_emb:
                         self.container.vector_store.invalidate_cache()
+            self.container.bump_corpus_revision()
             return list(parsed.links)
 
         async def _on_page_fetched(fetch_result: object, domain_id: int) -> list[str]:
@@ -447,8 +539,18 @@ class CrawlService:
 
         await engine.run_job(job_id, _on_page_fetched)
 
-        def _refresh_pagerank_sync() -> None:
-            with self.container.db.session() as session:
-                rebuild_link_graph_and_pagerank(session)
+        with self.container.db.session() as session:
+            done_job = CrawlJobRepository(session).get_job(job_id)
+            should_pagerank = bool(
+                done_job is not None
+                and done_job.pages_indexed > 0
+                and done_job.status in {"completed", "completed_with_errors"}
+            )
+        if should_pagerank:
 
-        await asyncio.to_thread(_refresh_pagerank_sync)
+            def _refresh_pagerank_sync() -> None:
+                with self.container.ingest_lock, self.container.db.session() as session:
+                    rebuild_link_graph_and_pagerank(session)
+                self.container.bump_corpus_revision()
+
+            await asyncio.to_thread(_refresh_pagerank_sync)

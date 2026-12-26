@@ -1,4 +1,7 @@
-# Optional scale overlay: PostgreSQL + pgvector + Redis durable queue.
+# Optional scale overlay: PostgreSQL + pgvector + persistent Redis durable queue + worker.
+# Require explicit secrets in .env (never commit .env):
+#   PSE_POSTGRES_PASSWORD=<strong-random-password>
+#   PSE_ADMIN_API_KEY=<strong-random-token>
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
 
@@ -7,7 +10,7 @@ services:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: pse
-      POSTGRES_PASSWORD: ${PSE_POSTGRES_PASSWORD:-change-me-in-env}
+      POSTGRES_PASSWORD: ${PSE_POSTGRES_PASSWORD:?Set PSE_POSTGRES_PASSWORD in .env}
       POSTGRES_DB: private_search
     ports:
       - "127.0.0.1:5432:5432"
@@ -21,7 +24,9 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redisdata:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -30,16 +35,47 @@ services:
       timeout: 3s
       retries: 5
 
-  backend:
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["sh", "-c", "alembic upgrade head && python -m app.database.init_postgres"]
+    environment:
+      PSE_DATABASE_URL: postgresql+psycopg://pse:${PSE_POSTGRES_PASSWORD:?Set PSE_POSTGRES_PASSWORD in .env}@postgres:5432/private_search
     depends_on:
       postgres:
         condition: service_healthy
+    restart: "no"
+
+  backend:
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     environment:
-      PSE_DATABASE_URL: postgresql+psycopg://pse:${PSE_POSTGRES_PASSWORD:-change-me-in-env}@postgres:5432/private_search
+      PSE_DATABASE_URL: postgresql+psycopg://pse:${PSE_POSTGRES_PASSWORD:?Set PSE_POSTGRES_PASSWORD in .env}@postgres:5432/private_search
       PSE_QUEUE_BACKEND: redis
       PSE_REDIS_URL: redis://redis:6379/0
+      PSE_EMBEDDED_WORKER_ENABLED: "false"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      PSE_DATABASE_URL: postgresql+psycopg://pse:${PSE_POSTGRES_PASSWORD:?Set PSE_POSTGRES_PASSWORD in .env}@postgres:5432/private_search
+      PSE_QUEUE_BACKEND: redis
+      PSE_REDIS_URL: redis://redis:6379/0
+      PSE_CRAWLER_RESPECT_ROBOTS: "true"
+    restart: unless-stopped
 
 volumes:
   pgdata:
+  redisdata:

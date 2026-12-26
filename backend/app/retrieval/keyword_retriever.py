@@ -8,10 +8,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, defer
 
-from app.database.models import Document, Domain, PageLink
+from app.database.models import Collection, ContentSource, Document, Domain, PageLink
 from app.indexing.inverted_index import CustomInvertedIndex, PostingRecord
 from app.indexing.tokenizer import TextAnalyzer
 from app.ranking.bm25 import BM25Scorer, TermScoreDetail
@@ -40,6 +40,12 @@ class SearchFilters:
     date_from: date | None = None
     date_to: date | None = None
     safe_search: str = "moderate"
+    vertical: str | None = None  # all | web | news | documents | bookmarks | docs
+    collection_id: int | None = None
+    source_id: int | None = None
+    file_type: str | None = None
+    owner_id: str | None = None
+    enforce_tenant: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,20 +213,69 @@ def matches_field_operators(
     domain_host: str,
     parsed_query: ParsedQuery,
     analyzer: TextAnalyzer,
+    *,
+    collection_names: dict[int, str] | None = None,
+    source_names: dict[int, str] | None = None,
+    body_positions: dict[str, set[int]] | None = None,
 ) -> bool:
-    """Enforce -site:, intitle:, and inurl: constraints on a candidate document."""
+    """Enforce -site:, intitle:, -intitle:, inurl:, -inurl:, metadata, and NEAR/n operators."""
     if matches_domain_exclusion(domain_host, parsed_query.excluded_domains):
         return False
-    if parsed_query.url_terms:
-        low_url = (doc.url or "").lower()
-        if not all(tok in low_url for tok in parsed_query.url_terms):
-            return False
-    if parsed_query.title_terms:
-        title_toks = set(analyzer.tokenize(doc.title or "")) | set(
-            analyzer.tokenize(doc.title or "", preserve_stopwords=True)
+    low_url = (doc.url or "").lower()
+    if parsed_query.url_terms and not all(tok in low_url for tok in parsed_query.url_terms):
+        return False
+    if parsed_query.excluded_url_terms and any(
+        tok in low_url for tok in parsed_query.excluded_url_terms
+    ):
+        return False
+    if parsed_query.title_terms or parsed_query.excluded_title_terms:
+        title_toks = set(analyzer.tokenize(doc.title or "", language=doc.language)) | set(
+            analyzer.tokenize(doc.title or "", preserve_stopwords=True, language=doc.language)
         )
-        if not all(tok in title_toks for tok in parsed_query.title_terms):
+        if parsed_query.title_terms and not all(
+            tok in title_toks for tok in parsed_query.title_terms
+        ):
             return False
+        if parsed_query.excluded_title_terms and any(
+            tok in title_toks for tok in parsed_query.excluded_title_terms
+        ):
+            return False
+    if parsed_query.file_types:
+        ft = (doc.file_type or "").lower()
+        if ft not in parsed_query.file_types:
+            return False
+    if parsed_query.author_query and parsed_query.author_query not in (doc.author or "").lower():
+        return False
+    if parsed_query.doc_type and (doc.doc_type or "web").lower() != parsed_query.doc_type:
+        return False
+    if parsed_query.collection_name:
+        cid = doc.collection_id
+        cname = (collection_names or {}).get(cid or -1, "").lower()
+        if parsed_query.collection_name.lower() not in cname:
+            return False
+    if parsed_query.source_name:
+        sid = doc.source_id
+        sname = (source_names or {}).get(sid or -1, "").lower()
+        if parsed_query.source_name.lower() not in sname:
+            return False
+    if parsed_query.before_date:
+        cutoff_b = date.fromisoformat(parsed_query.before_date)
+        doc_dt = doc.published_at or doc.crawled_at
+        if doc_dt.date() > cutoff_b:
+            return False
+    if parsed_query.after_date:
+        cutoff_a = date.fromisoformat(parsed_query.after_date)
+        doc_dt = doc.published_at or doc.crawled_at
+        if doc_dt.date() < cutoff_a:
+            return False
+    if parsed_query.near_clauses and body_positions is not None:
+        for t1, t2, max_dist in parsed_query.near_clauses:
+            p1 = body_positions.get(t1)
+            p2 = body_positions.get(t2)
+            if not p1 or not p2:
+                return False
+            if not any(abs(a - b) <= max_dist for a in p1 for b in p2):
+                return False
     return True
 
 
@@ -281,6 +336,27 @@ def load_filtered_documents(
             (Document.published_at <= end_dt)
             | ((Document.published_at.is_(None)) & (Document.crawled_at <= end_dt))
         )
+    if filters.vertical and filters.vertical != "all":
+        vertical_map = {
+            "web": "web",
+            "news": "news",
+            "documents": "document",
+            "document": "document",
+            "bookmarks": "bookmark",
+            "bookmark": "bookmark",
+            "docs": "docs",
+        }
+        mapped = vertical_map.get(filters.vertical.lower())
+        if mapped:
+            stmt = stmt.where(Document.doc_type == mapped)
+    if filters.collection_id is not None:
+        stmt = stmt.where(Document.collection_id == filters.collection_id)
+    if filters.source_id is not None:
+        stmt = stmt.where(Document.source_id == filters.source_id)
+    if filters.file_type:
+        stmt = stmt.where(Document.file_type == filters.file_type.lower().lstrip("."))
+    if filters.enforce_tenant and filters.owner_id:
+        stmt = stmt.where(or_(Document.owner_id.is_(None), Document.owner_id == filters.owner_id))
 
     matched: dict[int, tuple[Document, str]] = {}
     for doc, host in session.execute(stmt):
@@ -323,8 +399,30 @@ class KeywordRetriever:
             and not parsed_query.exact_phrases
             and not parsed_query.prefix_terms
             and not parsed_query.or_groups
-            and bool(parsed_query.title_terms or parsed_query.url_terms)
+            and bool(
+                parsed_query.title_terms
+                or parsed_query.url_terms
+                or parsed_query.file_types
+                or parsed_query.author_query
+                or parsed_query.collection_name
+                or parsed_query.source_name
+                or parsed_query.doc_type
+                or parsed_query.before_date
+                or parsed_query.after_date
+            )
         )
+        col_names: dict[int, str] | None = None
+        src_names: dict[int, str] | None = None
+        if parsed_query.collection_name:
+            col_names = {
+                int(cid): str(cname)
+                for cid, cname in session.execute(select(Collection.id, Collection.name))
+            }
+        if parsed_query.source_name:
+            src_names = {
+                int(sid): str(sname)
+                for sid, sname in session.execute(select(ContentSource.id, ContentSource.name))
+            }
         if operator_only:
             stats = self.inverted_index.get_corpus_stats(session)
             if stats.total_documents == 0:
@@ -332,10 +430,30 @@ class KeywordRetriever:
             all_docs = load_filtered_documents(
                 session, doc_ids=None, filters=filters, include_main_text=False
             )
+            excluded_op_ids: set[int] = set()
+            if parsed_query.must_not_terms:
+                neg_postings = self.inverted_index.lookup_postings(
+                    session,
+                    exact_terms=set(parsed_query.must_not_terms),
+                    prefix_terms=set(),
+                    include_positions=False,
+                )
+                for neg_term in parsed_query.must_not_terms:
+                    for rec in neg_postings.get(neg_term, []):
+                        excluded_op_ids.add(rec.document_id)
             now_utc = datetime.now(UTC)
             op_results: list[RetrievedCandidate] = []
             for doc, domain_host in all_docs.values():
-                if not matches_field_operators(doc, domain_host, parsed_query, self.analyzer):
+                if doc.id in excluded_op_ids:
+                    continue
+                if not matches_field_operators(
+                    doc,
+                    domain_host,
+                    parsed_query,
+                    self.analyzer,
+                    collection_names=col_names,
+                    source_names=src_names,
+                ):
                     continue
                 freshness = compute_freshness_score(doc.published_at, doc.crawled_at, now=now_utc)
                 score, explanation = self.ranking_engine.score_keyword_candidate(
@@ -370,6 +488,7 @@ class KeywordRetriever:
             or parsed_query.excluded_phrase_offsets
             or parsed_query.exact_phrases
             or parsed_query.excluded_phrases
+            or parsed_query.near_clauses
         )
         postings_by_term = self.inverted_index.lookup_postings(
             session,
@@ -442,13 +561,21 @@ class KeywordRetriever:
         results: list[RetrievedCandidate] = []
 
         for doc_id, (doc, domain_host) in docs_by_id.items():
-            if not matches_field_operators(doc, domain_host, parsed_query, self.analyzer):
-                continue
             term_map = doc_postings.get(doc_id, {})
 
             positions_by_term = (
                 {t: set(rec.positions) for t, rec in term_map.items()} if need_positions else {}
             )
+            if not matches_field_operators(
+                doc,
+                domain_host,
+                parsed_query,
+                self.analyzer,
+                collection_names=col_names,
+                source_names=src_names,
+                body_positions=positions_by_term if need_positions else None,
+            ):
+                continue
             title_pos_map = (
                 _positioned_list_to_map(self.analyzer.tokenize_with_raw_positions(doc.title))
                 if need_positions

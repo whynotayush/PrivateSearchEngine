@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from sqlalchemy import select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.database.models import VocabularyTerm
@@ -51,25 +51,27 @@ def damerau_levenshtein_distance(a: str, b: str, *, max_distance: int = 2) -> in
 
 
 def _load_vocab_candidates(session: Session, *, limit: int = 1500) -> list[tuple[str, int]]:
-    try:
-        rows = list(
-            session.execute(
-                text(
-                    """
-                    SELECT term, doc
-                    FROM documents_fts_vocab
-                    WHERE length(term) >= 3
-                    ORDER BY doc DESC, term ASC
-                    LIMIT :limit
-                    """
-                ),
-                {"limit": limit},
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "sqlite":
+        try:
+            rows = list(
+                session.execute(
+                    text(
+                        """
+                        SELECT term, doc
+                        FROM documents_fts_vocab
+                        WHERE length(term) >= 3
+                        ORDER BY doc DESC, term ASC
+                        LIMIT :limit
+                        """
+                    ),
+                    {"limit": limit},
+                )
             )
-        )
-        if rows:
-            return [(str(r[0]).lower(), int(r[1])) for r in rows]
-    except OperationalError:
-        pass
+            if rows:
+                return [(str(r[0]).lower(), int(r[1])) for r in rows]
+        except (OperationalError, ProgrammingError):
+            pass
 
     stmt = (
         select(VocabularyTerm.term, VocabularyTerm.document_frequency)

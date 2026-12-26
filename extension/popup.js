@@ -21,7 +21,8 @@
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         return DEFAULT_BASE_URL;
       }
-      return parsed.origin;
+      const cleanPath = parsed.pathname.replace(/\/+$/, '');
+      return `${parsed.origin}${cleanPath}`;
     } catch {
       return DEFAULT_BASE_URL;
     }

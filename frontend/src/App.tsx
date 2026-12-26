@@ -5,6 +5,8 @@ import {
   ChevronRight,
   Clock,
   Download,
+  EyeOff,
+  Layers,
   Moon,
   Server,
   Settings,
@@ -13,6 +15,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { AdminDrawer } from './components/AdminDrawer';
+import { AdvancedSearchModal } from './components/AdvancedSearchModal';
 import { CorpusModal } from './components/CorpusModal';
 import { DocumentModal } from './components/DocumentModal';
 import { FiltersBar } from './components/FiltersBar';
@@ -20,11 +23,13 @@ import { InstantAnswerCard } from './components/InstantAnswerCard';
 import { ResultCard } from './components/ResultCard';
 import { SearchBar } from './components/SearchBar';
 import { SettingsModal } from './components/SettingsModal';
+import { WorkspaceModal } from './components/WorkspaceModal';
 import { useLocalHistory } from './hooks/useLocalHistory';
 import { useTheme } from './hooks/useTheme';
 import {
   ApiError,
   buildExportUrl,
+  createBookmark,
   deleteDocument,
   fetchDocumentDetail,
   fetchHealth,
@@ -38,8 +43,19 @@ import type {
   SafeSearchMode,
   SearchMode,
   SearchResponse,
+  SearchResultItem,
+  SearchVertical,
   SortOrder,
 } from './types/search';
+
+const VERTICAL_TABS: Array<{ id: SearchVertical; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'web', label: 'Web' },
+  { id: 'news', label: 'News' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'bookmarks', label: 'Bookmarks' },
+  { id: 'docs', label: 'Tech Docs' },
+];
 
 const PAGE_SIZE_OPTIONS = [5, 10, 20, 50];
 
@@ -59,12 +75,18 @@ function readInitialUrlState() {
       q: '',
       mode: 'keyword' as SearchMode,
       hasModeOverride: false,
+      vertical: 'all' as SearchVertical,
+      collectionId: undefined as number | undefined,
       page: 1,
       pageSize: 10,
       hasSizeOverride: false,
       domain: '',
       language: '',
+      dateFrom: '',
+      dateTo: '',
       sort: 'relevance' as SortOrder,
+      safeSearch: 'moderate' as SafeSearchMode,
+      hasSafeOverride: false,
       maxPerDomain: 0,
     };
   }
@@ -73,25 +95,47 @@ function readInitialUrlState() {
   const modeRaw = params.get('mode');
   const hasModeOverride = modeRaw === 'keyword' || modeRaw === 'semantic' || modeRaw === 'hybrid';
   const mode: SearchMode = hasModeOverride ? modeRaw : 'keyword';
+  const vertRaw = params.get('vertical');
+  const vertical: SearchVertical =
+    vertRaw === 'web' ||
+    vertRaw === 'news' ||
+    vertRaw === 'documents' ||
+    vertRaw === 'bookmarks' ||
+    vertRaw === 'docs'
+      ? vertRaw
+      : 'all';
+  const rawCol = Number(params.get('collection'));
+  const collectionId = Number.isInteger(rawCol) && rawCol >= 1 ? rawCol : undefined;
   const page = Math.max(1, Number(params.get('page')) || 1);
   const rawSize = Number(params.get('size'));
   const hasSizeOverride = Number.isInteger(rawSize) && rawSize >= 1 && rawSize <= 50;
   const pageSize = hasSizeOverride ? rawSize : 10;
   const domain = params.get('domain') || '';
   const language = params.get('lang') || '';
+  const dateFrom = params.get('date_from') || '';
+  const dateTo = params.get('date_to') || '';
   const sort: SortOrder = params.get('sort') === 'date' ? 'date' : 'relevance';
+  const safeRaw = params.get('safe_search');
+  const hasSafeOverride = safeRaw === 'off' || safeRaw === 'moderate' || safeRaw === 'strict';
+  const safeSearch: SafeSearchMode = hasSafeOverride ? safeRaw : 'moderate';
   const rawMpd = Number(params.get('mpd'));
   const maxPerDomain = Number.isInteger(rawMpd) && rawMpd >= 1 && rawMpd <= 10 ? rawMpd : 0;
   return {
     q,
     mode,
     hasModeOverride,
+    vertical,
+    collectionId,
     page,
     pageSize,
     hasSizeOverride,
     domain,
     language,
+    dateFrom,
+    dateTo,
     sort,
+    safeSearch,
+    hasSafeOverride,
     maxPerDomain,
   };
 }
@@ -104,21 +148,27 @@ export function App() {
   const [query, setQuery] = useState(initialUrl.q);
   const [submittedQuery, setSubmittedQuery] = useState(initialUrl.q);
   const [mode, setMode] = useState<SearchMode>(initialUrl.mode);
+  const [vertical, setVertical] = useState<SearchVertical>(initialUrl.vertical);
+  const [collectionId, setCollectionId] = useState<number | undefined>(initialUrl.collectionId);
+  const [privateMode, setPrivateMode] = useState(false);
   const [pageSize, setPageSize] = useState<number>(initialUrl.pageSize);
   const [domain, setDomain] = useState(initialUrl.domain);
   const [language, setLanguage] = useState(initialUrl.language);
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [dateFrom, setDateFrom] = useState(initialUrl.dateFrom);
+  const [dateTo, setDateTo] = useState(initialUrl.dateTo);
   const [sort, setSort] = useState<SortOrder>(initialUrl.sort);
-  const [safeSearch, setSafeSearch] = useState<SafeSearchMode>('moderate');
+  const [safeSearch, setSafeSearch] = useState<SafeSearchMode>(initialUrl.safeSearch);
   const [maxPerDomain, setMaxPerDomain] = useState<number>(initialUrl.maxPerDomain);
   const [page, setPage] = useState(initialUrl.page);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
   const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [corpusOpen, setCorpusOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -138,33 +188,60 @@ export function App() {
 
   const searchAbortRef = useRef<AbortController | null>(null);
   const docRequestIdRef = useRef(0);
+  const waitingWorkerRef = useRef<ServiceWorker | null>(null);
   const urlModeOverrideRef = useRef(initialUrl.hasModeOverride);
   const urlSizeOverrideRef = useRef(initialUrl.hasSizeOverride);
+  const urlSafeOverrideRef = useRef(initialUrl.hasSafeOverride);
 
   const syncUrlParams = useCallback(
     (params: {
       q: string;
       mode: SearchMode;
+      vertical?: SearchVertical;
+      collectionId?: number;
       page: number;
       domain: string;
       language: string;
+      dateFrom?: string;
+      dateTo?: string;
       sort: SortOrder;
+      safeSearch?: SafeSearchMode;
       pageSize: number;
       maxPerDomain?: number;
+      privateMode?: boolean;
     }) => {
-      if (typeof window === 'undefined') return;
+      if (typeof window === 'undefined' || params.privateMode) return;
       const url = new URL(window.location.href);
       if (params.q) {
         url.searchParams.set('q', params.q);
         url.searchParams.set('mode', params.mode);
+        if (params.vertical && params.vertical !== 'all') {
+          url.searchParams.set('vertical', params.vertical);
+        } else {
+          url.searchParams.delete('vertical');
+        }
+        if (params.collectionId) {
+          url.searchParams.set('collection', String(params.collectionId));
+        } else {
+          url.searchParams.delete('collection');
+        }
         url.searchParams.set('page', String(params.page));
         url.searchParams.set('size', String(params.pageSize));
         if (params.domain) url.searchParams.set('domain', params.domain);
         else url.searchParams.delete('domain');
         if (params.language) url.searchParams.set('lang', params.language);
         else url.searchParams.delete('lang');
+        if (params.dateFrom) url.searchParams.set('date_from', params.dateFrom);
+        else url.searchParams.delete('date_from');
+        if (params.dateTo) url.searchParams.set('date_to', params.dateTo);
+        else url.searchParams.delete('date_to');
         if (params.sort !== 'relevance') url.searchParams.set('sort', params.sort);
         else url.searchParams.delete('sort');
+        if (params.safeSearch && params.safeSearch !== 'moderate') {
+          url.searchParams.set('safe_search', params.safeSearch);
+        } else {
+          url.searchParams.delete('safe_search');
+        }
         if (params.maxPerDomain && params.maxPerDomain > 0) {
           url.searchParams.set('mpd', String(params.maxPerDomain));
         } else {
@@ -185,8 +262,14 @@ export function App() {
       setHealthError(null);
       setAppSettings(s);
       if (!urlModeOverrideRef.current) setMode(s.default_search_mode);
-      setSafeSearch(s.safe_search_mode);
+      if (!urlSafeOverrideRef.current) setSafeSearch(s.safe_search_mode);
       if (!urlSizeOverrideRef.current) setPageSize(s.default_page_size);
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.controller.postMessage({
+          type: 'SET_OFFLINE_CACHE',
+          enabled: Boolean(s.offline_cache_enabled),
+        });
+      }
     } catch (err) {
       setHealthError(
         err instanceof ApiError
@@ -205,8 +288,14 @@ export function App() {
         setHealthError(null);
         setAppSettings(s);
         if (!urlModeOverrideRef.current) setMode(s.default_search_mode);
-        setSafeSearch(s.safe_search_mode);
+        if (!urlSafeOverrideRef.current) setSafeSearch(s.safe_search_mode);
         if (!urlSizeOverrideRef.current) setPageSize(s.default_page_size);
+        if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+          navigator.serviceWorker.controller.postMessage({
+            type: 'SET_OFFLINE_CACHE',
+            enabled: Boolean(s.offline_cache_enabled),
+          });
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -218,7 +307,11 @@ export function App() {
       });
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
-    const onSwUpdate = () => setSwUpdateAvailable(true);
+    const onSwUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ worker?: ServiceWorker }>).detail;
+      waitingWorkerRef.current = detail?.worker ?? null;
+      setSwUpdateAvailable(true);
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener('pse-sw-update', onSwUpdate);
@@ -236,6 +329,8 @@ export function App() {
       targetPage = 1,
       overrideFilters?: {
         mode?: SearchMode;
+        vertical?: SearchVertical;
+        collectionId?: number | null;
         domain?: string;
         language?: string;
         dateFrom?: string;
@@ -255,6 +350,11 @@ export function App() {
       searchAbortRef.current = controller;
 
       const activeMode = overrideFilters?.mode ?? mode;
+      const activeVertical = overrideFilters?.vertical ?? vertical;
+      const activeCollectionId =
+        overrideFilters && 'collectionId' in overrideFilters
+          ? (overrideFilters.collectionId ?? undefined)
+          : collectionId;
       const activeDomain = (overrideFilters?.domain ?? domain).trim();
       const activeLang = (overrideFilters?.language ?? language).trim();
       const activeDateFrom = overrideFilters?.dateFrom ?? dateFrom;
@@ -272,12 +372,18 @@ export function App() {
       syncUrlParams({
         q: trimmed,
         mode: activeMode,
+        vertical: activeVertical,
+        collectionId: activeCollectionId,
         page: targetPage,
         domain: activeDomain,
         language: activeLang,
+        dateFrom: activeDateFrom,
+        dateTo: activeDateTo,
         sort: activeSort,
+        safeSearch: activeSafe,
         pageSize: activePageSize,
         maxPerDomain: activeMpd,
+        privateMode,
       });
 
       try {
@@ -285,6 +391,8 @@ export function App() {
           {
             q: trimmed,
             mode: activeMode,
+            vertical: activeVertical,
+            collection_id: activeCollectionId,
             page: targetPage,
             page_size: activePageSize,
             domain: activeDomain || undefined,
@@ -295,12 +403,16 @@ export function App() {
             safe_search: activeSafe,
             max_per_domain: activeMpd > 0 ? activeMpd : undefined,
             explain: true,
+            private_mode: privateMode,
           },
           controller.signal,
+          adminToken,
         );
         if (!controller.signal.aborted) {
           setSearchResponse(res);
-          addEntry(trimmed, res.effective_mode);
+          if (!privateMode) {
+            addEntry(trimmed, res.effective_mode);
+          }
           if (options?.scrollToTop && typeof window !== 'undefined' && window.scrollTo) {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }
@@ -323,6 +435,10 @@ export function App() {
     },
     [
       mode,
+      vertical,
+      collectionId,
+      privateMode,
+      adminToken,
       domain,
       language,
       dateFrom,
@@ -349,12 +465,16 @@ export function App() {
       {
         q: initialUrl.q,
         mode: initialUrl.mode,
+        vertical: initialUrl.vertical,
+        collection_id: initialUrl.collectionId,
         page: initialUrl.page,
         page_size: initialUrl.pageSize,
         domain: initialUrl.domain || undefined,
         language: initialUrl.language || undefined,
+        date_from: initialUrl.dateFrom || undefined,
+        date_to: initialUrl.dateTo || undefined,
         sort: initialUrl.sort,
-        safe_search: 'moderate',
+        safe_search: initialUrl.safeSearch,
         max_per_domain: initialUrl.maxPerDomain > 0 ? initialUrl.maxPerDomain : undefined,
         explain: true,
       },
@@ -454,12 +574,48 @@ export function App() {
     }
   };
 
+  const handleBookmarkResult = async (item: SearchResultItem) => {
+    try {
+      await createBookmark(
+        {
+          document_id: item.document_id,
+          url: item.url,
+          title: item.title,
+        },
+        adminToken,
+      );
+      setToast(`Saved bookmark: ${item.title}`);
+      window.setTimeout(() => setToast(null), 3000);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to save bookmark.');
+    }
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (settingsOpen || adminOpen || corpusOpen || inspectedDoc !== null) return;
+      if (
+        settingsOpen ||
+        adminOpen ||
+        corpusOpen ||
+        advancedOpen ||
+        workspaceOpen ||
+        inspectedDoc !== null ||
+        docLoading ||
+        docError !== null
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase() ?? '';
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        tag === 'button' ||
+        tag === 'a' ||
+        tag === 'summary' ||
+        target?.isContentEditable
+      ) {
         return;
       }
       const list = searchResponse?.results ?? [];
@@ -482,7 +638,18 @@ export function App() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [settingsOpen, adminOpen, corpusOpen, inspectedDoc, searchResponse, focusedResultIdx]);
+  }, [
+    settingsOpen,
+    adminOpen,
+    corpusOpen,
+    advancedOpen,
+    workspaceOpen,
+    inspectedDoc,
+    docLoading,
+    docError,
+    searchResponse,
+    focusedResultIdx,
+  ]);
 
   const hasSearched = submittedQuery.length > 0;
   const canDelete = adminToken.trim().length > 0;
@@ -506,7 +673,16 @@ export function App() {
               type="button"
               onClick={() => {
                 searchAbortRef.current?.abort();
+                setQuery('');
                 setSubmittedQuery('');
+                setDomain('');
+                setLanguage('');
+                setDateFrom('');
+                setDateTo('');
+                setSort('relevance');
+                setMaxPerDomain(0);
+                setVertical('all');
+                setCollectionId(undefined);
                 setSearchResponse(null);
                 setError(null);
                 syncUrlParams({
@@ -545,6 +721,44 @@ export function App() {
           </div>
 
           <nav aria-label="Application utilities" className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={privateMode}
+              onClick={() => {
+                const next = !privateMode;
+                setPrivateMode(next);
+                if (!next) {
+                  setQuery('');
+                  setSubmittedQuery('');
+                  setSearchResponse(null);
+                  if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+                    navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_SEARCH_CACHE' });
+                  }
+                  setToast('Exited private mode — session state cleared.');
+                } else {
+                  setToast('Private mode active — POST search, no history, no cache.');
+                }
+                window.setTimeout(() => setToast(null), 3000);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                privateMode
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'border-[var(--border)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only">Private</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkspaceOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            >
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only">Workspace</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setFiltersOpen((prev) => !prev)}
@@ -619,11 +833,38 @@ export function App() {
             <span>A new app version is ready offline.</span>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => {
+                if (waitingWorkerRef.current) {
+                  waitingWorkerRef.current.postMessage({ type: 'SKIP_WAITING' });
+                }
+                window.location.reload();
+              }}
               className="rounded-lg bg-[var(--accent)] px-3 py-1 font-medium text-[var(--accent-fg)]"
             >
               Reload
             </button>
+          </div>
+        )}
+
+        {privateMode && (
+          <div
+            role="status"
+            className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 py-2 text-xs"
+          >
+            <EyeOff className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+            <span>
+              Private Search Mode enabled — queries use POST body, bypass server/local history, skip
+              URL parameters, and send <code>Cache-Control: no-store</code>.
+            </span>
+          </div>
+        )}
+
+        {toast && (
+          <div
+            role="status"
+            className="mb-4 rounded-xl border border-emerald-400/50 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-800 dark:text-emerald-300"
+          >
+            {toast}
           </div>
         )}
 
@@ -695,6 +936,13 @@ export function App() {
                   {op.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen(true)}
+                className="rounded border border-[var(--border)] px-2 py-0.5 font-medium text-[var(--accent)] hover:bg-[var(--surface-muted)]"
+              >
+                Advanced Builder
+              </button>
             </div>
 
             {filtersOpen && (
@@ -722,7 +970,7 @@ export function App() {
               </div>
             )}
 
-            {localHistory.length > 0 && (
+            {!privateMode && localHistory.length > 0 && (
               <section aria-label="Recent searches" className="mt-8 w-full text-left">
                 <div className="mb-2 flex items-center justify-between text-xs text-[var(--fg-muted)]">
                   <span className="inline-flex items-center gap-1.5 font-medium">
@@ -758,6 +1006,42 @@ export function App() {
         ) : (
           <div className="space-y-5">
             <h1 className="sr-only">Search Results for {submittedQuery}</h1>
+
+            <div
+              role="tablist"
+              aria-label="Search verticals"
+              className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] pb-2.5"
+            >
+              {VERTICAL_TABS.map((vt) => {
+                const active = vertical === vt.id;
+                return (
+                  <button
+                    key={vt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setVertical(vt.id);
+                      void executeSearch(submittedQuery, 1, { vertical: vt.id });
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'text-[var(--fg-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--fg)]'
+                    }`}
+                  >
+                    {vt.label}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen(true)}
+                className="ml-auto rounded-lg border border-[var(--border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--surface-muted)]"
+              >
+                Advanced
+              </button>
+            </div>
 
             {filtersOpen && (
               <FiltersBar
@@ -999,6 +1283,7 @@ export function App() {
                   result={item}
                   focused={idx === focusedResultIdx}
                   canDelete={canDelete}
+                  onBookmark={(r) => void handleBookmarkResult(r)}
                   onDeleteDocument={(docId) => void handleDeleteDocument(docId)}
                   onInspectDocument={(docId) => void handleInspectDocument(docId)}
                 />
@@ -1083,6 +1368,11 @@ export function App() {
 
       {settingsOpen && (
         <SettingsModal
+          key={
+            appSettings
+              ? `${appSettings.default_search_mode}-${appSettings.default_page_size}-${appSettings.max_page_size}-${String(appSettings.store_search_history)}-${String(appSettings.offline_cache_enabled)}-${appSettings.bm25_k1}`
+              : 'default'
+          }
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           settings={appSettings}
@@ -1138,6 +1428,28 @@ export function App() {
           }}
         />
       )}
+
+      <AdvancedSearchModal
+        open={advancedOpen}
+        onClose={() => setAdvancedOpen(false)}
+        onApplyQuery={(built) => {
+          setQuery(built);
+          void executeSearch(built, 1);
+        }}
+      />
+
+      <WorkspaceModal
+        open={workspaceOpen}
+        onClose={() => setWorkspaceOpen(false)}
+        adminToken={adminToken}
+        currentQuery={submittedQuery || query}
+        onRunQuery={(qToRun, colId) => {
+          setQuery(qToRun);
+          setCollectionId(colId);
+          void executeSearch(qToRun, 1, { collectionId: colId ?? null });
+        }}
+        onIndexChanged={() => void loadSystemMetadata()}
+      />
     </div>
   );
 }

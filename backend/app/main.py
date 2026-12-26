@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -50,7 +51,11 @@ def create_app(
     )
     rate_limiter: RateLimitBackend
     if resolved_settings.queue_backend == "redis" and resolved_settings.redis_url.strip():
-        rate_limiter = RedisRateLimitStore(redis_url=resolved_settings.redis_url, window_seconds=60)
+        rate_limiter = RedisRateLimitStore(
+            redis_url=resolved_settings.redis_url,
+            window_seconds=60,
+            fallback_mode=resolved_settings.redis_rate_limit_fallback,
+        )
     else:
         rate_limiter = SlidingWindowRateLimiter(window_seconds=60)
 
@@ -58,6 +63,13 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.container = container
         application.state.rate_limiter = rate_limiter
+        if resolved_settings.embedded_worker_enabled:
+            from app.worker import run_worker_loop
+
+            container.worker_stop_event.clear()
+            container.worker_task = asyncio.create_task(
+                run_worker_loop(container, stop_event=container.worker_stop_event)
+            )
         try:
             yield
         finally:
@@ -83,6 +95,7 @@ def create_app(
         search_limit_per_min=resolved_settings.rate_limit_search_per_minute,
         admin_limit_per_min=resolved_settings.rate_limit_admin_per_minute,
         api_prefix=resolved_settings.api_prefix,
+        trust_proxy_headers=resolved_settings.trust_proxy_headers,
     )
     # Register CORSMiddleware last so it executes outermost (including 413/429 & preflight)
     app.add_middleware(

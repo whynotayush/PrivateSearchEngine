@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.database.backends import FullTextBackend, SQLiteFullTextBackend
 from app.database.models import Document
 from app.database.repositories import DocumentRepository, IndexMetadataRepository
 from app.embeddings.vector_store import VectorStore
@@ -15,23 +16,25 @@ from app.indexing.inverted_index import CorpusStats, CustomInvertedIndex, Integr
 
 
 class IndexManager:
-    """Manages custom inverted index, SQLite FTS5, and vector store synchronization."""
+    """Manages custom inverted index, dialect FTS backend, and vector store synchronization."""
 
     def __init__(
         self,
         *,
         inverted_index: CustomInvertedIndex,
-        fts_index: SQLiteFTS5Index,
+        fts_index: SQLiteFTS5Index | None = None,
+        ft_backend: FullTextBackend | None = None,
         vector_store: VectorStore | None = None,
     ) -> None:
         self.inverted_index = inverted_index
-        self.fts_index = fts_index
+        self.fts_index = fts_index or SQLiteFTS5Index()
+        self.ft_backend: FullTextBackend = ft_backend or SQLiteFullTextBackend(self.fts_index)
         self.vector_store = vector_store
 
     def rebuild_all(self, session: Session) -> CorpusStats:
-        """Rebuild both custom inverted index and SQLite FTS5 from canonical documents."""
+        """Rebuild both custom inverted index and full-text backend from canonical documents."""
         self.inverted_index.rebuild(session)
-        self.fts_index.rebuild(session)
+        self.ft_backend.rebuild_all(session)
         IndexMetadataRepository(session).set_value("last_rebuild_at", datetime.now(UTC).isoformat())
         if self.vector_store is not None:
             self.vector_store.invalidate_cache()
@@ -62,12 +65,21 @@ class IndexManager:
             session.flush()
 
         self.inverted_index.delete_document(session, document_id)
-        self.fts_index.delete_document(session, document_id)
+        self.ft_backend.delete_document(session, document_id)
         repo.delete_document(doc)
 
         if promoted is not None:
             self.inverted_index.index_document(session, promoted)
-            self.fts_index.index_document(session, promoted)
+            domain_host = promoted.domain.host if promoted.domain is not None else ""
+            self.ft_backend.index_document(
+                session,
+                doc_id=promoted.id,
+                title=promoted.title,
+                headings_text=promoted.headings_text,
+                meta_description=promoted.meta_description,
+                main_text=promoted.main_text,
+                domain_host=domain_host,
+            )
         else:
             self.inverted_index.refresh_corpus_metadata(session)
 
@@ -76,9 +88,9 @@ class IndexManager:
         return True
 
     def verify_integrity(self, session: Session) -> tuple[IntegrityReport, int]:
-        """Verify custom inverted index invariants and FTS5 ID-set parity."""
+        """Verify custom inverted index invariants and FTS backend ID-set parity."""
         report = self.inverted_index.verify_integrity(session)
-        fts_ids = {int(row[0]) for row in session.execute(text("SELECT doc_id FROM documents_fts"))}
+        fts_ids = self.ft_backend.indexed_doc_ids(session)
         canonical_ids = {
             int(doc_id)
             for doc_id in session.scalars(

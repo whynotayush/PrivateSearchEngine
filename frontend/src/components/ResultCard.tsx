@@ -1,5 +1,14 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, ExternalLink, FileText, Globe, Info, Trash2 } from 'lucide-react';
+import {
+  Bookmark,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  FileText,
+  Globe,
+  Info,
+  Trash2,
+} from 'lucide-react';
 import type { SearchResultItem } from '../types/search';
 import { formatDisplayDate, isSafeHttpUrl } from '../utils/format';
 import { HighlightedText } from './HighlightedText';
@@ -7,6 +16,7 @@ import { HighlightedText } from './HighlightedText';
 interface ResultCardProps {
   result: SearchResultItem;
   onInspectDocument: (documentId: number) => void;
+  onBookmark?: (result: SearchResultItem) => void;
   canDelete?: boolean;
   onDeleteDocument?: (documentId: number) => void;
   focused?: boolean;
@@ -15,6 +25,7 @@ interface ResultCardProps {
 export function ResultCard({
   result,
   onInspectDocument,
+  onBookmark,
   canDelete = false,
   onDeleteDocument,
   focused = false,
@@ -66,6 +77,12 @@ export function ResultCard({
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-xs text-[var(--fg-muted)]">
         <div className="flex flex-wrap items-center gap-3">
           <span>{formatDisplayDate(result.published_at || result.crawled_at)}</span>
+          {result.doc_type && result.doc_type !== 'web' && (
+            <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 font-mono uppercase text-[var(--accent)]">
+              {result.file_type || result.doc_type}
+            </span>
+          )}
+          {result.publisher && <span>{result.publisher}</span>}
           {result.language && (
             <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono uppercase">
               {result.language}
@@ -86,6 +103,18 @@ export function ResultCard({
             <FileText className="h-3.5 w-3.5" aria-hidden="true" />
             Inspect
           </button>
+
+          {onBookmark && (
+            <button
+              type="button"
+              onClick={() => onBookmark(result)}
+              aria-label={`Bookmark ${result.title}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 py-1 text-xs font-medium text-[var(--fg)] hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            >
+              <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+              Save
+            </button>
+          )}
 
           {exp && (
             <button
@@ -134,6 +163,8 @@ export function ResultCard({
               <span>Cosine: {exp.semantic_similarity.toFixed(4)}</span>
             )}
             {exp.rrf_score !== null && <span>RRF: {exp.rrf_score.toFixed(6)}</span>}
+            {exp.rrf_keyword_rank !== null && <span>RRF KW#{exp.rrf_keyword_rank}</span>}
+            {exp.rrf_semantic_rank !== null && <span>RRF Sem#{exp.rrf_semantic_rank}</span>}
             <span>Freshness: {exp.freshness_score.toFixed(2)}</span>
             {(exp.pagerank_score ?? 0) > 0 && (
               <span>PageRank: {(exp.pagerank_score ?? 0).toFixed(3)}</span>

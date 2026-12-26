@@ -14,9 +14,12 @@ from app.security.validation import (
 )
 
 _TOKEN_SCAN_RE = re.compile(
-    r'((?:intitle|inurl):"[^"]*"|[+-]?"[^"]*"|\(|\)|\S+)',
+    r'((?:intitle|inurl|title|exact|intext|author|collection|source|type|filetype|before|after):"[^"]*"'
+    r'|-(?:intitle|inurl):(?:"[^"]*"|[^\s()]+)'
+    r'|[+-]?"[^"]*"|\(|\)|[^\s()]+)',
     re.IGNORECASE,
 )
+_NEAR_RE = re.compile(r"^NEAR/(\d{1,2})$", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +80,18 @@ class ParsedQuery:
     excluded_phrase_offsets: tuple[tuple[tuple[str, int], ...], ...] = ()
     excluded_domains: tuple[str, ...] = ()
     title_terms: tuple[str, ...] = ()
+    excluded_title_terms: tuple[str, ...] = ()
     url_terms: tuple[str, ...] = ()
+    excluded_url_terms: tuple[str, ...] = ()
+    intext_terms: tuple[str, ...] = ()
+    before_date: str | None = None
+    after_date: str | None = None
+    file_types: tuple[str, ...] = ()
+    author_query: str | None = None
+    collection_name: str | None = None
+    source_name: str | None = None
+    doc_type: str | None = None
+    near_clauses: tuple[tuple[str, str, int], ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -88,6 +102,15 @@ class ParsedQuery:
             or self.or_groups
             or self.title_terms
             or self.url_terms
+            or self.intext_terms
+            or self.file_types
+            or self.author_query
+            or self.collection_name
+            or self.source_name
+            or self.doc_type
+            or self.before_date
+            or self.after_date
+            or self.near_clauses
         )
 
 
@@ -239,13 +262,48 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
     inline_language: str | None = None
     excluded_domains: list[str] = []
     title_terms: list[str] = []
+    excluded_title_terms: list[str] = []
     url_terms: list[str] = []
+    excluded_url_terms: list[str] = []
+    intext_terms: list[str] = []
+    before_date: str | None = None
+    after_date: str | None = None
+    file_types: list[str] = []
+    author_query: str | None = None
+    collection_name: str | None = None
+    source_name: str | None = None
+    doc_type: str | None = None
+    near_clauses: list[tuple[str, str, int]] = []
+    negate_next = False
 
     has_explicit_and = False
     has_explicit_or = False
     expr_tokens: list[tuple[str, object]] = []
 
-    for part in raw_parts:
+    idx = 0
+    while idx < len(raw_parts):
+        part = raw_parts[idx]
+        idx += 1
+        if part == "NOT":
+            negate_next = True
+            continue
+        if _NEAR_RE.match(part) and idx < len(raw_parts) and optional_terms:
+            near_m = _NEAR_RE.match(part)
+            assert near_m is not None
+            dist = max(1, min(50, int(near_m.group(1))))
+            prev_term = optional_terms[-1]
+            next_raw = raw_parts[idx]
+            idx += 1
+            next_toks = analyzer.tokenize(next_raw)
+            if next_toks:
+                near_clauses.append((prev_term, next_toks[0], dist))
+                if next_toks[0] not in optional_terms and next_toks[0] not in must_terms:
+                    optional_terms.append(next_toks[0])
+                expr_tokens.append(("ATOM", QueryAtom(kind="term", value=next_toks[0])))
+            continue
+        if negate_next and not part.startswith("-") and part not in {"(", ")", "AND", "OR"}:
+            part = f"-{part}"
+            negate_next = False
         if part == "(":
             expr_tokens.append(("LPAREN", "("))
             continue
@@ -281,7 +339,21 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
             inline_domain = validated
             continue
 
-        if lower_part.startswith("intitle:"):
+        if lower_part.startswith(("-intitle:", "-title:")):
+            _, _, raw_t = part.partition(":")
+            for tok in analyzer.tokenize(raw_t.strip('"').strip()):
+                if tok not in excluded_title_terms:
+                    excluded_title_terms.append(tok)
+            continue
+
+        if lower_part.startswith("-inurl:"):
+            _, _, raw_u = part.partition(":")
+            cu = raw_u.strip('"').strip().lower()
+            if cu and cu not in excluded_url_terms:
+                excluded_url_terms.append(cu)
+            continue
+
+        if lower_part.startswith(("intitle:", "title:")):
             _, _, raw_title = part.partition(":")
             stripped_title = raw_title.strip('"').strip()
             t_tokens = analyzer.tokenize(stripped_title)
@@ -290,6 +362,98 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
             for tok in t_tokens:
                 if tok not in title_terms:
                     title_terms.append(tok)
+            continue
+
+        if lower_part.startswith("intext:"):
+            _, _, raw_txt = part.partition(":")
+            for tok in analyzer.tokenize(raw_txt.strip('"').strip()):
+                if tok not in intext_terms:
+                    intext_terms.append(tok)
+                if tok not in optional_terms and tok not in must_terms:
+                    optional_terms.append(tok)
+                expr_tokens.append(("ATOM", QueryAtom(kind="term", value=tok, required=True)))
+            continue
+
+        if lower_part.startswith("exact:"):
+            _, _, raw_ex = part.partition(":")
+            inner = raw_ex.strip('"').strip()
+            p_terms, p_offsets = _build_relative_phrase_offsets(inner, analyzer)
+            if p_terms:
+                exact_phrases.append(p_terms)
+                exact_phrase_offsets.append(p_offsets)
+                expr_tokens.append(
+                    (
+                        "ATOM",
+                        QueryAtom(
+                            kind="phrase",
+                            value=" ".join(p_terms),
+                            phrase_offsets=p_offsets,
+                            required=True,
+                        ),
+                    )
+                )
+            continue
+
+        if lower_part.startswith(("before:", "after:")):
+            op_name, _, raw_d = part.partition(":")
+            d_clean = raw_d.strip('"').strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", d_clean):
+                raise ValueError(f"Inline {op_name}: filter must use YYYY-MM-DD format.")
+            if op_name.lower() == "before":
+                before_date = d_clean
+            else:
+                after_date = d_clean
+            continue
+
+        if lower_part.startswith("filetype:"):
+            _, _, raw_ft = part.partition(":")
+            ft_clean = raw_ft.strip('"').strip().lstrip(".").lower()
+            if not re.match(r"^[a-z0-9]{1,16}$", ft_clean):
+                raise ValueError("Inline filetype: filter must be alphanumeric (e.g. pdf, md).")
+            if ft_clean not in file_types:
+                file_types.append(ft_clean)
+            continue
+
+        if lower_part.startswith("author:"):
+            _, _, raw_auth = part.partition(":")
+            auth_clean = raw_auth.strip('"').strip().lower()[:128]
+            if auth_clean:
+                author_query = auth_clean
+            continue
+
+        if lower_part.startswith("collection:"):
+            _, _, raw_col = part.partition(":")
+            col_clean = raw_col.strip('"').strip()[:128]
+            if col_clean:
+                collection_name = col_clean
+            continue
+
+        if lower_part.startswith("source:"):
+            _, _, raw_src = part.partition(":")
+            src_clean = raw_src.strip('"').strip()[:128]
+            if src_clean:
+                source_name = src_clean
+            continue
+
+        if lower_part.startswith("type:"):
+            _, _, raw_tp = part.partition(":")
+            tp_clean = raw_tp.strip('"').strip().lower()
+            allowed_types = {
+                "web",
+                "news",
+                "document",
+                "documents",
+                "bookmark",
+                "bookmarks",
+                "docs",
+            }
+            if tp_clean not in allowed_types:
+                raise ValueError(f"Inline type: filter must be one of {sorted(allowed_types)}.")
+            doc_type = (
+                "document"
+                if tp_clean == "documents"
+                else ("bookmark" if tp_clean == "bookmarks" else tp_clean)
+            )
             continue
 
         if lower_part.startswith("inurl:"):
@@ -445,5 +609,16 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
         excluded_phrase_offsets=tuple(excluded_phrase_offsets),
         excluded_domains=tuple(excluded_domains),
         title_terms=tuple(title_terms),
+        excluded_title_terms=tuple(excluded_title_terms),
         url_terms=tuple(url_terms),
+        excluded_url_terms=tuple(excluded_url_terms),
+        intext_terms=tuple(intext_terms),
+        before_date=before_date,
+        after_date=after_date,
+        file_types=tuple(file_types),
+        author_query=author_query,
+        collection_name=collection_name,
+        source_name=source_name,
+        doc_type=doc_type,
+        near_clauses=tuple(near_clauses),
     )

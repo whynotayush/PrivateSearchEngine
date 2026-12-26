@@ -125,6 +125,37 @@ class WordPieceTokenizer:
             attention_mask[idx, : len(seq)] = 1
         return input_ids, attention_mask
 
+    def encode_pair(
+        self,
+        query: str,
+        passage: str,
+        *,
+        max_length: int | None = None,
+    ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]]:
+        """Encode a (query, passage) pair as [CLS] query [SEP] passage [SEP] with segment IDs."""
+        limit = max(8, max_length if max_length is not None else self.max_length)
+        budget = limit - 3
+        q_ids: list[int] = []
+        for word in self._basic_tokenize(query):
+            q_ids.extend(self._wordpiece_split(word))
+            if len(q_ids) >= max(1, budget // 2):
+                break
+        q_ids = q_ids[: max(1, budget // 2)]
+        p_budget = max(1, budget - len(q_ids))
+        p_ids: list[int] = []
+        for word in self._basic_tokenize(passage):
+            p_ids.extend(self._wordpiece_split(word))
+            if len(p_ids) >= p_budget:
+                break
+        p_ids = p_ids[:p_budget]
+
+        seq = [self.cls_id, *q_ids, self.sep_id, *p_ids, self.sep_id]
+        seg = [0] * (len(q_ids) + 2) + [1] * (len(p_ids) + 1)
+        input_ids = np.asarray([seq], dtype=np.int64)
+        attention_mask = np.ones((1, len(seq)), dtype=np.int64)
+        token_type_ids = np.asarray([seg], dtype=np.int64)
+        return input_ids, attention_mask, token_type_ids
+
 
 class ONNXTransformerEmbeddingProvider:
     """Runs local ONNX transformer models (e.g. BGE/MiniLM) directly via onnxruntime."""

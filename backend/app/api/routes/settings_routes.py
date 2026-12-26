@@ -50,6 +50,8 @@ def _to_schema(row: ApplicationSettings, embeddings_available: bool) -> Settings
         reranker_top_k=row.reranker_top_k,
         safe_search_mode=safe,
         history_retention_days=row.history_retention_days,
+        store_search_history=bool(row.store_search_history),
+        offline_cache_enabled=bool(row.offline_cache_enabled),
         embeddings_enabled=row.embeddings_enabled,
         embeddings_available=embeddings_available,
         embedding_model_name=row.embedding_model_name,
@@ -102,5 +104,6 @@ def update_application_settings(
         embeddings_enabled=next_enabled,
         embedding_model_name=next_model,
     )
+    container.bump_corpus_revision()
     response_schema.embeddings_available = container.model_manager.status().available
     return response_schema

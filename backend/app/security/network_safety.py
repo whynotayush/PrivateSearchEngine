@@ -15,6 +15,8 @@ DNSResolver = Callable[[str, int], list[IPAddress]]
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
 _BENCHMARK_NETWORK = ipaddress.IPv4Network("198.18.0.0/15")
 _RELAY_6TO4_NETWORK = ipaddress.IPv4Network("192.88.99.0/24")
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 _NON_STANDARD_IPV4_RE = re.compile(
     r"^(?:0x[0-9a-f]+|0[0-7]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|[0-9]+)){0,3}$", re.I
@@ -73,6 +75,10 @@ def is_forbidden_ip(ip: IPAddress, *, allow_loopback: bool = False) -> bool:
             if is_forbidden_ip(client, allow_loopback=allow_loopback) or is_forbidden_ip(
                 server, allow_loopback=allow_loopback
             ):
+                return True
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
+            embedded_v4 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if is_forbidden_ip(embedded_v4, allow_loopback=allow_loopback):
                 return True
 
     if ip.is_loopback:

@@ -30,8 +30,13 @@
             style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg)"
           />
         </label>
-        <button type="submit" class="primary-btn">Save Settings</button>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap">
+          <button type="submit" class="primary-btn">Save Settings</button>
+          <button id="test-conn" type="button" class="link-btn">Test Connection</button>
+          <button id="clear-key" type="button" class="link-btn">Clear Key</button>
+        </div>
       </form>
+      <div id="options-warning" class="status" role="alert"></div>
       <div id="options-status" class="status" role="status" aria-live="polite"></div>
     </main>
     <script src="options.js"></script>

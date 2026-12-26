@@ -6,26 +6,31 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,documents]"
 
       - name: Lint and format check (Ruff)
         run: |
@@ -35,29 +40,35 @@ jobs:
       - name: Static type check (MyPy)
         run: mypy app
 
-      - name: Verify clean Alembic migration
+      - name: Verify clean Alembic migration & round-trip
         run: |
+          PSE_DATABASE_URL="sqlite:///$RUNNER_TEMP/ci_migrate.db" alembic upgrade head
+          PSE_DATABASE_URL="sqlite:///$RUNNER_TEMP/ci_migrate.db" alembic downgrade 0004_v04_rbac_and_queue
           PSE_DATABASE_URL="sqlite:///$RUNNER_TEMP/ci_migrate.db" alembic upgrade head
 
       - name: Run unit, integration, security, performance, and E2E tests
         run: pytest -v
+
+      - name: Run IR Quality Lab regression gate
+        run: python ../benchmarks/quality_lab.py --check-regression
 
       - name: Dependency vulnerability audit (pip-audit)
         run: pip-audit -r requirements.lock
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22"
           cache: "pnpm"
@@ -88,11 +99,19 @@ jobs:
           python3 ../scripts/package_extension.py
           python3 ../scripts/generate_sbom.py
 
+      - name: Upload release artifacts (extension + SBOM)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-artifacts
+          path: dist/*
+          if-no-files-found: error
+
       - name: Dependency audit (pnpm audit)
         run: pnpm audit --audit-level=high
 
   postgres-redis-integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -123,36 +142,38 @@ jobs:
       PSE_TEST_POSTGRES_URL: postgresql+psycopg://pse:pse_ci_password@127.0.0.1:5432/private_search
       PSE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
-      - name: Install backend with distributed extras
+      - name: Install backend with distributed and document extras
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,distributed]"
+          pip install -e ".[dev,distributed,documents]"
 
-      - name: Run live PostgreSQL/pgvector and Redis integration tests
+      - name: Run live PostgreSQL/pgvector, Alembic, full-app, and Redis Lua tests
         run: python -m pytest -v tests/integration/test_postgres_redis_live.py
 
   secret-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Run Gitleaks secret scanner
-        uses: gitleaks/gitleaks-action@v3
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Build backend container image
         run: docker build -t private-search-backend:ci ./backend
@@ -165,6 +186,7 @@ jobs:
           docker network create pse-ci
           docker run -d --name backend --network pse-ci \
             -e PSE_ADMIN_API_KEY="ci-smoke-token-12345" \
+            -e PSE_EMBEDDED_WORKER_ENABLED="true" \
             -p 127.0.0.1:8000:8000 \
             private-search-backend:ci
           for i in $(seq 1 30); do
@@ -183,6 +205,8 @@ jobs:
           test "$UNAUTH_AUDIT" = "401" -o "$UNAUTH_AUDIT" = "403"
           UNAUTH_KEYS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/admin/keys)
           test "$UNAUTH_KEYS" = "401" -o "$UNAUTH_KEYS" = "403"
+          POST_CC=$(curl -sD - -o /dev/null -X POST http://127.0.0.1:8000/api/v1/search -H 'Content-Type: application/json' -d '{"q":"2+3*10","private_mode":true}')
+          echo "$POST_CC" | grep -iq '^cache-control:.*no-store'
 
           docker run -d --name frontend --network pse-ci \
             -p 127.0.0.1:4173:4173 \
@@ -200,7 +224,7 @@ jobs:
           curl -sf http://127.0.0.1:4173/api/v1/health | grep -q '"database_ok":true'
           curl -sf http://127.0.0.1:4173/opensearch.xml | grep -q 'OpenSearchDescription'
           curl -sf 'http://127.0.0.1:4173/api/v1/search?q=2%2B3*10' | grep -q '"value":"32"'
-          echo "Nginx -> Backend proxy, OpenSearch, metrics auth, and Instant Answers verified"
+          echo "Nginx -> Backend proxy, OpenSearch, POST private search, metrics auth, and Instant Answers verified"
 
       - name: Dump logs and clean up containers
         if: always()

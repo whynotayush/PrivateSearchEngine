@@ -29,6 +29,9 @@ It does **not** depend on Google, Bing, SerpAPI, Tavily, or any external search 
 - [Security Model, Configuration & REST API Reference](docs/04-security-and-api.md)
 - [Testing Guide, Benchmark Methodology, Troubleshooting & Roadmap](docs/05-testing-benchmarks-and-operations.md)
 - [Cross-Device PWA & Browser Extension Guide](docs/06-cross-device-pwa-and-extension.md)
+- [Comprehensive v0.5.0 Repository Audit](docs/07-comprehensive-repository-audit.md)
+- [Upgraded v0.6.0 System Architecture](docs/08-upgraded-system-architecture.md)
+- [v0.6.0 Operations, Platform Features & Benchmarks](docs/09-v06-operations-and-features.md)
 - [Contributing Guidelines](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ---
@@ -55,6 +58,8 @@ python3 -m venv --system-site-packages .venv
 # .venv/bin/pip install -r requirements-dev.lock
 .venv/bin/python -m alembic upgrade head
 .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+# Optional standalone durable crawl worker (in a second terminal):
+# .venv/bin/python -m app.worker
 ```
 
 ### 3. Frontend Setup
@@ -78,6 +83,7 @@ Run the reproducible synthetic throughput benchmark (`200` documents, `22,203` t
 ```bash
 cd backend && .venv/bin/python ../benchmarks/run_benchmarks.py
 cd backend && .venv/bin/python ../benchmarks/ir_eval.py
+cd backend && .venv/bin/python ../benchmarks/quality_lab.py --check-regression
 ```
 
 Latest measured throughput results (`Python 3.14.10`, SQLite WAL + `deterministic-ngram-128` embeddings):

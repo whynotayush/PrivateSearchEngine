@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from sqlalchemy import text
 
 from app.api.dependencies import ContainerDep
+from app.database.postgres_schema import detect_db_dialect
 from app.database.repositories import DocumentRepository, DomainRepository
 from app.schemas.api import DomainSummarySchema, HealthResponse, StatsResponseSchema
 
@@ -30,6 +31,9 @@ def health_check(container: ContainerDep) -> HealthResponse:
         status="ok" if db_ok else "degraded",
         app_name=container.settings.app_name,
         version=container.settings.app_version,
+        deployment_mode=container.settings.deployment_mode,
+        queue_backend=container.settings.queue_backend,
+        database_dialect=detect_db_dialect(container.settings.database_url),
         database_ok=db_ok,
         indexed_documents=doc_count,
         embeddings_enabled=emb_status.enabled,
@@ -43,7 +47,7 @@ def get_stats(container: ContainerDep) -> StatsResponseSchema:
     """Return index, corpus, domain, and embedding readiness statistics."""
     with container.db.session() as session:
         corpus_stats = container.inverted_index.get_corpus_stats(session)
-        fts5_count = container.fts_index.count_rows(session)
+        fts5_count = container.ft_backend.count_rows(session)
         domains = DomainRepository(session).list_domains(limit=20)
 
     emb_status = container.model_manager.status()

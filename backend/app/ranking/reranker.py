@@ -193,8 +193,13 @@ class ProximityReranker:
                 doc_term_positions.get(cand.document.id, {}),
                 ordered_query_terms,
             )
-            # Keep boost commensurate with either BM25 (~0.5-10) or RRF (~0.01-0.02) scale
-            scale = 0.008 if cand.explanation.mode == "hybrid" else self.boost_weight
+            # Keep boost commensurate with BM25 (~0.5-10), cosine (~0-1), or RRF (~0.01-0.02) scale
+            if cand.explanation.mode == "hybrid":
+                scale = 0.008
+            elif cand.explanation.mode == "semantic":
+                scale = 0.08
+            else:
+                scale = self.boost_weight
             boost = prox * scale
             new_score = cand.score + boost
             reranked.append(
@@ -270,11 +275,11 @@ class OnnxCrossEncoderReranker:
                 query_text, passage, max_length=self.max_length
             )
             feeds: dict[str, Any] = {
-                "input_ids": np.array([input_ids], dtype=np.int64),
-                "attention_mask": np.array([attention_mask], dtype=np.int64),
+                "input_ids": np.asarray(input_ids, dtype=np.int64),
+                "attention_mask": np.asarray(attention_mask, dtype=np.int64),
             }
             if "token_type_ids" in self._input_names:
-                feeds["token_type_ids"] = np.array([token_type_ids], dtype=np.int64)
+                feeds["token_type_ids"] = np.asarray(token_type_ids, dtype=np.int64)
             logits = np.asarray(self._session.run(None, feeds)[0], dtype=np.float32)
             raw_score = float(logits.reshape(-1)[0])
             prob = float(1.0 / (1.0 + np.exp(-max(-20.0, min(20.0, raw_score)))))

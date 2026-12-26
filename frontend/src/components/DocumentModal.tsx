@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Trash2, X } from 'lucide-react';
 import type { DocumentDetail } from '../types/search';
 import { formatDisplayDate, isSafeHttpUrl } from '../utils/format';
@@ -22,6 +22,7 @@ export function DocumentModal({
   onDelete,
 }: DocumentModalProps) {
   const isOpen = Boolean(doc || loading || error);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -105,17 +106,27 @@ export function DocumentModal({
                 <div>Tokens: {doc.token_count}</div>
                 <div>Words: {doc.word_count}</div>
                 <div>Lang: {doc.language || 'n/a'}</div>
+                <div>Type: {doc.file_type || doc.doc_type || 'web'}</div>
                 <div className="truncate">Author: {doc.author || 'n/a'}</div>
+                <div className="truncate">Pub: {doc.publisher || 'n/a'}</div>
                 <div className="col-span-2">Crawled: {formatDisplayDate(doc.crawled_at)}</div>
+                <div className="col-span-2 truncate">
+                  Hash: {doc.content_hash ? `${doc.content_hash.slice(0, 16)}…` : 'n/a'}
+                </div>
               </div>
+
+              <p className="rounded-lg bg-[var(--surface-muted)] px-3 py-1.5 text-[11px] text-[var(--fg-muted)]">
+                Safe extracted-text view — scripts and active HTML are stripped; this is not a
+                byte-exact snapshot of the original page.
+              </p>
 
               {doc.headings.length > 0 && (
                 <div>
                   <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
-                    Extracted Headings
+                    Extracted Headings ({doc.headings.length})
                   </h3>
-                  <ul className="space-y-1 text-xs">
-                    {doc.headings.slice(0, 12).map((h, i) => (
+                  <ul className="max-h-40 space-y-1 overflow-y-auto text-xs">
+                    {doc.headings.map((h, i) => (
                       <li key={`${i}-${h.text}`} className="font-mono text-[var(--fg-muted)]">
                         <span className="mr-2 rounded bg-[var(--surface-muted)] px-1 text-[var(--fg)]">
                           H{h.level}
@@ -137,16 +148,41 @@ export function DocumentModal({
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2">
-                {canDelete && onDelete && (
-                  <button
-                    type="button"
-                    onClick={() => onDelete(doc.id)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-red-400/50 px-3.5 py-2 text-xs font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Delete Document
-                  </button>
-                )}
+                {canDelete &&
+                  onDelete &&
+                  (confirmingDelete ? (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-red-600 dark:text-red-400">
+                        Delete permanently?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmingDelete(false);
+                          onDelete(doc.id);
+                        }}
+                        className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white"
+                      >
+                        Confirm Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingDelete(false)}
+                        className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-xs"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelete(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-red-400/50 px-3.5 py-2 text-xs font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Delete Document
+                    </button>
+                  ))}
                 {isSafeHttpUrl(doc.url) && (
                   <a
                     href={doc.url}

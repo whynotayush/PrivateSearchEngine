@@ -6,6 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from app.indexing.language_profiles import LANGUAGE_STOPWORDS, normalize_lang_code
 from app.indexing.stemmer import stem_word
 
 ENGLISH_STOPWORDS = frozenset(
@@ -64,9 +65,13 @@ ENGLISH_STOPWORDS = frozenset(
     }
 )
 
-_TOKEN_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
+# Keep Indic vowel matras/signs attached to base letters so words never split mid-syllable.
+_TOKEN_PATTERN = re.compile(
+    r"(?:[^\W_]|[\u0900-\u097f\u0980-\u09ff\u0b00-\u0b7f])+",
+    re.UNICODE,
+)
 _CJK_RUN_RE = re.compile(
-    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+",
+    r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+",
     re.UNICODE,
 )
 
@@ -163,7 +168,12 @@ class TextAnalyzer:
         """Tokenize text into (term, raw_word_position) pairs preserving stopword gaps and CJK."""
         if not text:
             return []
-        active_lang = language or self.default_language
+        active_lang = normalize_lang_code(language or self.default_language)
+        active_stopwords = (
+            LANGUAGE_STOPWORDS.get(active_lang, self.stopwords)
+            if language is not None and active_lang != "en"
+            else self.stopwords
+        )
         positioned: list[tuple[str, int]] = []
         nfkc = unicodedata.normalize("NFKC", text)
         raw_pos = 0
@@ -171,7 +181,17 @@ class TextAnalyzer:
             raw = match.group(0)
             for piece in _segment_cjk_token(raw):
                 is_cjk = bool(_CJK_RUN_RE.search(piece))
-                folded = strip_accents(piece) if (self.fold_accents and not is_cjk) else piece
+                is_indic = any(
+                    ("\u0900" <= ch <= "\u097f")
+                    or ("\u0980" <= ch <= "\u09ff")
+                    or ("\u0b00" <= ch <= "\u0b7f")
+                    for ch in piece
+                )
+                folded = (
+                    strip_accents(piece)
+                    if (self.fold_accents and not is_cjk and not is_indic)
+                    else piece
+                )
                 lowered = folded.lower()
                 if len(lowered) < self.min_token_length:
                     continue
@@ -181,12 +201,12 @@ class TextAnalyzer:
                     not is_cjk
                     and not preserve_stopwords
                     and self.remove_stopwords
-                    and lowered in self.stopwords
+                    and lowered in active_stopwords
                 ):
                     continue
                 stemmed = (
                     stem_word(lowered, language=active_lang)
-                    if (self.enable_stemming and not is_cjk)
+                    if (self.enable_stemming and not is_cjk and not is_indic)
                     else lowered
                 )
                 if stemmed:
@@ -208,14 +228,40 @@ class TextAnalyzer:
             )
         ]
 
-    def tokenize_with_spans(self, text: str) -> list[TokenSpan]:
-        """Tokenize text while retaining character spans for safe snippet highlighting."""
+    def tokenize_with_spans(self, text: str, *, language: str | None = None) -> list[TokenSpan]:
+        """Tokenize text with character spans for safe snippet highlighting (incl. CJK)."""
         if not text:
             return []
+        active_lang = normalize_lang_code(language or self.default_language)
         spans: list[TokenSpan] = []
         for match in _TOKEN_PATTERN.finditer(text):
             raw = match.group(0)
-            normalized = self.normalize_term(raw)
+            if _CJK_RUN_RE.search(raw):
+                for cjk_match in _CJK_RUN_RE.finditer(raw):
+                    run = cjk_match.group(0)
+                    base_start = match.start() + cjk_match.start()
+                    if len(run) == 1:
+                        spans.append(
+                            TokenSpan(
+                                raw=run,
+                                normalized=run,
+                                start=base_start,
+                                end=base_start + 1,
+                            )
+                        )
+                    else:
+                        for idx in range(len(run) - 1):
+                            bg = run[idx : idx + 2]
+                            spans.append(
+                                TokenSpan(
+                                    raw=bg,
+                                    normalized=bg,
+                                    start=base_start + idx,
+                                    end=base_start + idx + 2,
+                                )
+                            )
+                continue
+            normalized = self.normalize_term(raw, language=active_lang)
             if normalized:
                 spans.append(
                     TokenSpan(
