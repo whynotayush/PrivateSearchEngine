@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ExternalLink, Eye, Image as ImageIcon } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Eye, Image as ImageIcon } from 'lucide-react';
+import { getServerOrigin } from '../services/api';
 import type { SearchResultItem } from '../types/search';
-import { isSafeHttpUrl } from '../utils/format';
+import { isSafeHttpUrl, resolveImageSrc } from '../utils/format';
 
 interface ImageResultGridProps {
   results: SearchResultItem[];
@@ -15,9 +16,24 @@ export function ImageResultGrid({
   onInspectDocument,
 }: ImageResultGridProps) {
   const [loadedIds, setLoadedIds] = useState<Set<number>>(() => new Set());
+  const [failedIds, setFailedIds] = useState<Set<number>>(() => new Set());
 
   const toggleLoad = (docId: number) => {
+    setFailedIds((prev) => {
+      if (!prev.has(docId)) return prev;
+      const next = new Set(prev);
+      next.delete(docId);
+      return next;
+    });
     setLoadedIds((prev) => {
+      const next = new Set(prev);
+      next.add(docId);
+      return next;
+    });
+  };
+
+  const markFailed = (docId: number) => {
+    setFailedIds((prev) => {
       const next = new Set(prev);
       next.add(docId);
       return next;
@@ -31,10 +47,14 @@ export function ImageResultGrid({
     >
       {results.map((item) => {
         const meta = item.image_meta;
-        const imgUrl = meta?.proxy_url || meta?.image_url || '';
-        const safeImg = isSafeHttpUrl(imgUrl) || imgUrl.startsWith('/api/v1/images/proxy');
+        const rawImgUrl = meta?.proxy_url || meta?.image_url || '';
+        const isProxyPath = rawImgUrl.startsWith('/api/v1/images/proxy');
+        const resolvedImgUrl = resolveImageSrc(rawImgUrl, getServerOrigin());
+        const safeImg = isSafeHttpUrl(rawImgUrl) || isProxyPath;
         const safePage = isSafeHttpUrl(item.url);
-        const showImg = safeImg && (allowExternalPreviews || loadedIds.has(item.document_id));
+        const failed = failedIds.has(item.document_id);
+        const showImg =
+          safeImg && !failed && (allowExternalPreviews || loadedIds.has(item.document_id));
 
         return (
           <article
@@ -44,12 +64,21 @@ export function ImageResultGrid({
             <div className="flex h-40 items-center justify-center bg-[var(--surface-muted)] p-3 text-center">
               {showImg ? (
                 <img
-                  src={imgUrl}
+                  src={resolvedImgUrl}
                   alt={meta?.alt_text || item.title}
                   loading="lazy"
                   referrerPolicy="no-referrer"
+                  onError={() => markFailed(item.document_id)}
                   className="max-h-full max-w-full rounded object-contain"
                 />
+              ) : failed ? (
+                <div className="space-y-1.5">
+                  <AlertTriangle className="mx-auto h-6 w-6 text-amber-500" aria-hidden="true" />
+                  <p className="text-[11px] font-medium text-[var(--fg)]">Preview unavailable</p>
+                  <p className="line-clamp-2 text-[10px] text-[var(--fg-muted)]">
+                    Blocked by image proxy, CSP, or remote host policy.
+                  </p>
+                </div>
               ) : (
                 <div className="space-y-2">
                   <ImageIcon
@@ -63,7 +92,7 @@ export function ImageResultGrid({
                     <button
                       type="button"
                       onClick={() => toggleLoad(item.document_id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--accent)]"
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--accent)]"
                     >
                       <Eye className="h-3 w-3" aria-hidden="true" />
                       Load preview

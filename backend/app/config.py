@@ -22,7 +22,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "Private Search Engine"
-    app_version: str = "0.7.0"
+    app_version: str = "1.0.0"
     env: str = "development"
     debug: bool = False
     log_level: str = "INFO"

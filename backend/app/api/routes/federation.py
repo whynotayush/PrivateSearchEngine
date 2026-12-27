@@ -270,11 +270,29 @@ async def inbound_federated_query(
     nonce = request.headers.get("x-pse-federation-nonce", "").strip()
     sig = request.headers.get("x-pse-federation-signature", "").strip()
     alg = request.headers.get("x-pse-federation-alg", "hmac-sha256").strip().lower()
+    peer_header = request.headers.get("x-pse-federation-peer", "").strip()[:64]
     if not ts or not nonce or not sig or not is_timestamp_fresh(ts):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or expired federation signature headers.",
         )
+
+    # Enforce configured per-peer rate limit before costly crypto verification.
+    rate_limiter = getattr(request.app.state, "rate_limiter", None)
+    if rate_limiter is not None:
+        peer_bucket_key = f"fed:{peer_header or 'anon'}"
+        allowed, retry_after = rate_limiter.check(
+            peer_bucket_key,
+            "federation",
+            container.settings.federation_rate_limit_per_peer_per_min,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Federation peer rate limit exceeded.",
+                headers={"Retry-After": str(max(1, retry_after))},
+            )
+
     body = await request.body()
     canonical = build_canonical_payload(
         method="POST", path=request.url.path, timestamp=ts, nonce=nonce, body=body
@@ -286,15 +304,22 @@ async def inbound_federated_query(
         verified = verify_hmac_sha256(secret, canonical, sig)
     elif alg == "ed25519":
         with container.db.session() as session:
-            pems = [
-                str(p.public_key_pem)
-                for p in session.scalars(
-                    select(FederatedPeer).where(
-                        FederatedPeer.enabled.is_(True),
-                        FederatedPeer.public_key_pem.is_not(None),
-                    )
+            stmt = select(FederatedPeer).where(
+                FederatedPeer.enabled.is_(True),
+                FederatedPeer.public_key_pem.is_not(None),
+            )
+            if peer_header:
+                matched_pems = [
+                    str(p.public_key_pem)
+                    for p in session.scalars(stmt.where(FederatedPeer.name == peer_header).limit(5))
+                ]
+                pems = (
+                    matched_pems
+                    if matched_pems
+                    else [str(p.public_key_pem) for p in session.scalars(stmt.limit(25))]
                 )
-            ]
+            else:
+                pems = [str(p.public_key_pem) for p in session.scalars(stmt.limit(25))]
         verified = any(verify_ed25519(pem, canonical, sig) for pem in pems)
     if not verified:
         raise HTTPException(

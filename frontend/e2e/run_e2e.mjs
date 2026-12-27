@@ -53,7 +53,7 @@ async function seedTestDocument() {
 async function run() {
   const health = await waitForBackend(BASE_URL);
   assert.equal(health.database_ok, true, 'Backend database must be healthy');
-  assert.equal(health.version, '0.7.0', `Expected version 0.7.0, got ${health.version}`);
+  assert.equal(health.version, '1.0.0', `Expected version 1.0.0, got ${health.version}`);
 
   const docId = await seedTestDocument();
   const browser = await chromium.launch({ headless: true });
@@ -71,9 +71,12 @@ async function run() {
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
   try {
-    // 1. Load home page and verify real backend status
+    // 1. Load home page and verify real backend status + PNG icons
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
     await page.waitForSelector('input[aria-label="Search query"]');
+    const icon192 = await fetch(`${BASE_URL}/icon-192.png`);
+    assert.equal(icon192.status, 200, 'Expected /icon-192.png to be served');
+    assert.match(icon192.headers.get('content-type') || '', /image\/png/i);
 
     // 2. Verify PWA Service Worker registers on production build
     const swState = await page.evaluate(async () => {
@@ -105,13 +108,25 @@ async function run() {
     await page.getByRole('button', { name: /^Private$/i }).click();
     await page.getByText(/Private Search Mode enabled/i).waitFor({ state: 'visible', timeout: 5000 });
 
+    const suggestCallsInPrivate = [];
+    const onReq = (req) => {
+      if (req.url().includes('/api/v1/suggest')) suggestCallsInPrivate.push(req.url());
+    };
+    page.on('request', onReq);
     let postCacheControl = '';
     const postPromise = page.waitForResponse(
       (res) => res.url().includes('/api/v1/search') && res.request().method() === 'POST',
     );
     await searchInput.fill('2+3*10');
+    await page.waitForTimeout(250);
     await searchInput.press('Enter');
     const postRes = await postPromise;
+    page.off('request', onReq);
+    assert.equal(
+      suggestCallsInPrivate.length,
+      0,
+      `Private mode leaked /suggest requests: ${suggestCallsInPrivate.join(', ')}`,
+    );
     postCacheControl = postRes.headers()['cache-control'] || '';
     assert.match(postCacheControl, /no-store/i, `Expected no-store header, got: ${postCacheControl}`);
     await page.getByText('32', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
@@ -131,7 +146,18 @@ async function run() {
     await page.waitForSelector('text=Crawler & Index Operations', { timeout: 5000 });
     await page.getByLabel('Close operations drawer').click();
 
-    // 8. Clean up uploaded test doc via authenticated DELETE if token provided
+    // 8. Verify mobile 390x844 viewport has no horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    const hasOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1,
+    );
+    assert.equal(hasOverflow, false, 'Mobile 390x844 viewport must not overflow horizontally');
+    await page.getByLabel('Open menu').click();
+    await page.getByRole('dialog', { name: 'Navigation menu' }).waitFor({ state: 'visible' });
+    await page.getByLabel('Close navigation menu').click();
+
+    // 9. Clean up uploaded test doc via authenticated DELETE if token provided
     if (ADMIN_TOKEN) {
       const delRes = await fetch(`${BASE_URL}/api/v1/documents/${docId}`, {
         method: 'DELETE',

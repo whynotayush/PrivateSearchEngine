@@ -34,6 +34,7 @@ It does **not** depend on Google, Bing, SerpAPI, Tavily, or any external search 
 - [v0.6.0 Operations, Platform Features & Benchmarks](docs/09-v06-operations-and-features.md)
 - [v0.7.0 Audit & Master Plan](docs/10-v07-audit-and-master-plan.md)
 - [v0.7.0 Operations, Federation, Observability, Helm & Mobile/Desktop Clients](docs/11-v07-operations-and-features.md)
+- [v1.0.0 Multi-Platform Architecture & Releases](docs/12-v10-multiplatform-architecture.md)
 - [Contributing Guidelines](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ---

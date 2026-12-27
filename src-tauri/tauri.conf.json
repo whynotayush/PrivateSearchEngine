@@ -1,25 +1,16 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Private Search Engine",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "identifier": "io.github.whynotayush.privatesearch",
   "build": {
-    "beforeDevCommand": "pnpm --dir frontend dev",
+    "beforeDevCommand": "pnpm --dir ../frontend dev",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "pnpm --dir frontend build",
+    "beforeBuildCommand": "",
     "frontendDist": "../frontend/dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Private Search Engine",
-        "width": 1200,
-        "height": 820,
-        "minWidth": 420,
-        "minHeight": 560,
-        "resizable": true
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http: https:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
     }
@@ -27,6 +18,14 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "shortDescription": "Privacy-first independent search and retrieval platform"
+    "shortDescription": "Privacy-first independent search and retrieval platform",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "externalBin": ["binaries/pse-backend"]
   }
 }

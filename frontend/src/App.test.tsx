@@ -615,6 +615,7 @@ describe('App search workflow', () => {
 
     window.history.replaceState({}, '', '/');
     render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Operators' }));
     fireEvent.click(screen.getByRole('button', { name: 'intitle:' }));
     const input = screen.getByRole('combobox');
     expect(input).toHaveValue('intitle:');

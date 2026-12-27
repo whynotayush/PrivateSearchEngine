@@ -1,7 +1,7 @@
 [package]
 name = "private-search-engine-desktop"
-version = "0.7.0"
-description = "Minimal clean-room Tauri v2 desktop wrapper for Private Search Engine"
+version = "1.0.0"
+description = "Self-contained Tauri v2 desktop app with bundled Private Search Engine sidecar"
 edition = "2021"
 rust-version = "1.78"
 

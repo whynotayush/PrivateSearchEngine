@@ -83,7 +83,7 @@ export function SettingsModal({
     if (!open) return;
     if (typeof window !== 'undefined' && 'caches' in window) {
       void window.caches
-        .open('pse-search-v7')
+        .open('pse-search-v8')
         .then((cache) => cache.keys())
         .then((keys) => setOfflineCacheCount(keys.length))
         .catch(() => setOfflineCacheCount(null));
@@ -160,6 +160,7 @@ export function SettingsModal({
       return;
     }
     try {
+      await window.caches.delete('pse-search-v8');
       await window.caches.delete('pse-search-v7');
       await window.caches.delete('pse-search-v6');
       if (navigator.serviceWorker?.controller) {
@@ -222,7 +223,7 @@ export function SettingsModal({
         </fieldset>
 
         <fieldset className="space-y-2 rounded-xl border border-[var(--border)] p-3.5 text-xs">
-          <legend className="px-1 font-semibold">IR &amp; Platform Features (v0.7.0)</legend>
+          <legend className="px-1 font-semibold">IR &amp; Platform Features</legend>
           <label className="flex items-center gap-2">
             <input
               type="checkbox"

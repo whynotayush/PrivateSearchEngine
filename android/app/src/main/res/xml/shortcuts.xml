@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_search"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_search_short"
+        android:shortcutLongLabel="@string/shortcut_search_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.whynotayush.privatesearch"
+            android:targetClass="io.github.whynotayush.privatesearch.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="configure_server"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_server_short"
+        android:shortcutLongLabel="@string/shortcut_server_long">
+        <intent
+            android:action="io.github.whynotayush.privatesearch.ACTION_OPEN_SERVER_SETTINGS"
+            android:targetPackage="io.github.whynotayush.privatesearch"
+            android:targetClass="io.github.whynotayush.privatesearch.MainActivity" />
+    </shortcut>
+</shortcuts>

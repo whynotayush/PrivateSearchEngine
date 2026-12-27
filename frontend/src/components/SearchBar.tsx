@@ -39,7 +39,7 @@ export function SearchBar({
         text: h.query,
         source: 'history',
       }));
-  const suggestions = trimmedQuery ? remoteSuggestions : localSuggestions;
+  const suggestions = privateMode ? [] : trimmedQuery ? remoteSuggestions : localSuggestions;
 
   useEffect(() => {
     const handleGlobalKey = (event: KeyboardEvent) => {
@@ -69,7 +69,7 @@ export function SearchBar({
   }, []);
 
   useEffect(() => {
-    if (!trimmedQuery) {
+    if (!trimmedQuery || privateMode) {
       return;
     }
 
@@ -77,24 +77,20 @@ export function SearchBar({
     const timer = window.setTimeout(async () => {
       try {
         const res = await fetchSuggestions(trimmedQuery, 7, controller.signal, {
-          privateMode,
+          privateMode: false,
           adminToken,
         });
         if (!controller.signal.aborted) {
-          setRemoteSuggestions(
-            privateMode ? res.suggestions.filter((s) => s.source !== 'history') : res.suggestions,
-          );
+          setRemoteSuggestions(res.suggestions);
           setActiveIndex(-1);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (!controller.signal.aborted) {
-          const matchingLocal = privateMode
-            ? []
-            : recentHistory
-                .filter((h) => h.query.toLowerCase().includes(trimmedQuery.toLowerCase()))
-                .slice(0, 5)
-                .map((h) => ({ text: h.query, source: 'history' as const }));
+          const matchingLocal = recentHistory
+            .filter((h) => h.query.toLowerCase().includes(trimmedQuery.toLowerCase()))
+            .slice(0, 5)
+            .map((h) => ({ text: h.query, source: 'history' as const }));
           setRemoteSuggestions(matchingLocal);
         }
       }

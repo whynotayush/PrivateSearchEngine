@@ -1,4 +1,4 @@
-/* Clean-room shared utilities for Private Search Engine MV3 Companion (v0.7.0) */
+/* Clean-room shared utilities for Private Search Engine MV3 Companion (v1.0.0) */
 (() => {
   const DEFAULT_BASE_URL = 'http://127.0.0.1:4173';
   const api = typeof browser !== 'undefined' ? browser : chrome;

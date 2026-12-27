@@ -33,7 +33,26 @@ def _extract_terms(candidate: RetrievedCandidate) -> list[str]:
         f"{candidate.document.title} {candidate.document.headings_text}"
         f" {candidate.document.meta_description}"
     )
-    return [t.lower() for t in _TERM_RE.findall(text) if len(t) >= 2 and t.lower() not in sw]
+    unigrams = [t.lower() for t in _TERM_RE.findall(text) if len(t) >= 2 and t.lower() not in sw]
+    # Add title-only unigrams extra weight and bigrams to capture shared series/article headlines
+    title_toks = [
+        t.lower()
+        for t in _TERM_RE.findall(candidate.document.title or "")
+        if len(t) >= 2 and t.lower() not in sw
+    ]
+    bigrams = [f"{title_toks[i]}_{title_toks[i + 1]}" for i in range(len(title_toks) - 1)]
+    return [*unigrams, *title_toks, *bigrams]
+
+
+def _url_shares_series_prefix(url_a: str, url_b: str) -> bool:
+    """Return True when two URLs share host and stem path prefix (e.g. /tuning-1 vs /tuning-2)."""
+    norm_a = re.sub(
+        r"[-_/]?(?:\d+|one|two|three|four|five|part-\w+)$", "", url_a.lower().rstrip("/")
+    )
+    norm_b = re.sub(
+        r"[-_/]?(?:\d+|one|two|three|four|five|part-\w+)$", "", url_b.lower().rstrip("/")
+    )
+    return bool(norm_a and norm_a == norm_b and "/" in norm_a)
 
 
 def _build_tfidf_matrix(term_lists: list[list[str]]) -> tuple[np.ndarray, list[str]]:
@@ -74,7 +93,7 @@ def cluster_candidates(
     candidates: list[RetrievedCandidate],
     *,
     simhash_distance: int = 8,
-    cosine_threshold: float = 0.62,
+    cosine_threshold: float = 0.45,
     max_cluster_size: int = 6,
 ) -> tuple[list[RetrievedCandidate], list[CandidateCluster], int]:
     """Group syndicated or near-duplicate stories under the highest-ranked primary result.
@@ -109,7 +128,13 @@ def cluster_candidates(
                 max_distance=simhash_distance,
             )
             cos_sim = float(np.dot(tfidf[i], tfidf[j])) if tfidf.shape[1] > 0 else 0.0
-            if near_dup or cos_sim >= cosine_threshold:
+            same_series = (
+                _url_shares_series_prefix(
+                    cand_i.document.normalized_url, cand_j.document.normalized_url
+                )
+                and cand_i.domain_host == cand_j.domain_host
+            )
+            if near_dup or same_series or cos_sim >= cosine_threshold:
                 assigned[j] = True
                 members_idx.append(j)
 

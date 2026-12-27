@@ -1,19 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Private Search Engine</string>
+    <string name="app_name">Private Search</string>
     <string name="btn_home">Home</string>
     <string name="btn_reload">Reload</string>
-    <string name="btn_server">Server</string>
+    <string name="btn_server">Mode</string>
     <string name="btn_save">Save</string>
+    <string name="btn_standalone">Use Standalone</string>
     <string name="btn_clear_data">Clear Data</string>
-    <string name="status_offline_shell">Offline app shell — tap Server to connect</string>
-    <string name="status_connected_direct">Direct: %1$s</string>
+    <string name="status_standalone">Standalone · %1$d local docs (SQLite FTS)</string>
+    <string name="status_connected_direct">Server: %1$s</string>
     <string name="status_connected_shell">API: %1$s</string>
-    <string name="dialog_server_title">Self-Hosted Server URL</string>
-    <string name="dialog_server_help">Enter your Private Search Engine URL (HTTPS recommended). Leave blank to view the bundled offline shell. Zero trackers or default remote servers.</string>
+    <string name="dialog_server_title">Search Mode &amp; Server</string>
+    <string name="dialog_server_help">Leave blank to run the built-in offline SQLite search engine on this phone (zero server required). Or enter your self-hosted Private Search Engine URL (HTTPS recommended).</string>
     <string name="dialog_direct_mode">Open server directly (same-origin, zero CORS setup needed)</string>
+    <string name="dialog_index_url_title">Index Shared URL?</string>
+    <string name="dialog_index_url_msg">Add this public page to your on-device search index or search for it?</string>
+    <string name="btn_index_locally">Index Locally</string>
+    <string name="btn_search_text">Search</string>
+    <string name="msg_indexed_ok">Indexed shared page into on-device search.</string>
+    <string name="msg_indexed_fail">Could not index URL: %1$s</string>
     <string name="err_invalid_server_url">Enter a valid http:// or https:// URL without embedded credentials.</string>
     <string name="warn_http_cleartext">Note: Android blocks cleartext HTTP except for localhost/127.0.0.1/10.0.2.2. Use HTTPS for remote servers.</string>
     <string name="msg_cache_cleared">Cleared WebView cache and local storage.</string>
     <string name="err_no_browser">No external browser available to open that link.</string>
+    <string name="err_no_file_picker">No file picker available on this device.</string>
+    <string name="msg_download_external">Opening export in browser…</string>
+    <string name="shortcut_search_short">Search</string>
+    <string name="shortcut_search_long">Open Private Search Engine</string>
+    <string name="shortcut_server_short">Server</string>
+    <string name="shortcut_server_long">Switch Standalone or Server Mode</string>
 </resources>

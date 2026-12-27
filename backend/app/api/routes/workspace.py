@@ -689,6 +689,165 @@ async def ingest_local_directory(
     return IngestResultSchema(indexed_count=ingested, document_ids=recent_ids, skipped=errors)
 
 
+_STARTER_DOCS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "welcome-guide.md",
+        "Private Search Engine — Getting Started Guide",
+        "docs",
+        "# Private Search Engine — Getting Started Guide\n\n"
+        "Welcome to your independent, privacy-first search engine. "
+        "Zero external search APIs, zero ads, zero tracking.\n\n"
+        "## What You Can Do Right Now\n\n"
+        "- Search indexed pages, PDFs, DOCX files, Markdown notes, and code.\n"
+        "- Use Instant Answers for math (`2+3*10`), percentages (`15% of 240`), "
+        "colors (`#1d4ed8`), CIDR (`192.168.1.0/24`), dates, and `uuid`.\n"
+        "- Click **Why ranked** to inspect BM25F weights, PageRank, and freshness.\n"
+        "- Toggle **Private** mode for POST searches with zero URL params or history.\n"
+        "- Open **Crawl & Index** or drop local files to grow your corpus.\n",
+    ),
+    (
+        "query-operators.md",
+        "Search Query Operators & Local Bangs Cheat Sheet",
+        "docs",
+        "# Search Query Operators & Local Bangs Cheat Sheet\n\n"
+        "Combine boolean logic, field filters, and local-only bangs offline.\n\n"
+        "## Operators\n\n"
+        '- `"exact phrase"` — match adjacent words in exact order\n'
+        "- `bm25 AND pagerank` / `bm25 OR rrf` / `-exclude` / `NOT spam`\n"
+        "- `site:example.org` / `-site:ads.example` / `lang:en`\n"
+        "- `intitle:ranking` / `inurl:docs` / `intext:fts5` / `filetype:pdf`\n"
+        "- `prog:python` / `symbol:compute_bm25` / `before:2027-01-01`\n"
+        "- `NEAR/3` proximity matching (e.g. `inverted NEAR/3 index`)\n\n"
+        "## Local Bangs (Never Redirect Externally)\n\n"
+        "- `!kw` keyword mode · `!hyb` hybrid RRF · `!sem` semantic mode\n"
+        "- `!code` code vertical · `!img` image vertical · `!docs` docs vertical\n"
+        "- `!date` sort newest first · `!strict` strict safe search\n",
+    ),
+    (
+        "bm25f-ranking.md",
+        "BM25F Ranking, PageRank & Hybrid Retrieval Explained",
+        "docs",
+        "# BM25F Ranking, PageRank & Hybrid Retrieval Explained\n\n"
+        "Private Search Engine ranks documents using transparent IR math:\n\n"
+        "1. **Field-Weighted BM25F**: Saturation (`k1 = 1.2`) and length norm "
+        "(`b = 0.75`) across title (`3.0x`), headings (`2.0x`), and body (`1.0x`).\n"
+        "2. **Damped PageRank & Anchor Text**: Hyperlink graph authority and "
+        "incoming anchor-text relevance.\n"
+        "3. **Proximity & Optional Reranking**: Minimum span window scoring "
+        "plus optional local ONNX cross-encoder reranking.\n"
+        "4. **Hybrid RRF**: Merges lexical BM25F and optional vector similarity "
+        "via `1 / (k + rank)`.\n"
+        "5. **Clustering & Diversity**: Collapses near-duplicate pages and caps "
+        "per-domain clutter.\n",
+    ),
+    (
+        "bm25_example.py",
+        "BM25 Scoring Reference Implementation (Python)",
+        "code",
+        '"""Minimal reference implementation of Okapi BM25 scoring."""\n\n'
+        "import math\n\n\n"
+        "def compute_idf(total_docs: int, doc_freq: int) -> float:\n"
+        '    """Standard Robertson-Sparck Jones inverse document frequency."""\n'
+        "    return math.log(((total_docs - doc_freq + 0.5) / (doc_freq + 0.5)) + 1.0)\n\n\n"
+        "def compute_bm25_score(\n"
+        "    tf: int,\n"
+        "    doc_len: int,\n"
+        "    avgdl: float,\n"
+        "    idf: float,\n"
+        "    k1: float = 1.2,\n"
+        "    b: float = 0.75,\n"
+        ") -> float:\n"
+        '    """Calculate single-term Okapi BM25 contribution."""\n'
+        "    if tf <= 0 or avgdl <= 0:\n"
+        "        return 0.0\n"
+        "    denom = tf + k1 * (1.0 - b + b * (doc_len / avgdl))\n"
+        "    return idf * ((tf * (k1 + 1.0)) / denom)\n",
+    ),
+    (
+        "privacy-security.md",
+        "Privacy Defaults & SSRF Security Architecture",
+        "docs",
+        "# Privacy Defaults & SSRF Security Architecture\n\n"
+        "Security and privacy stay enabled by default across every client:\n\n"
+        "- **History & Caching Off**: `store_search_history=false`, "
+        "`offline_cache_enabled=false`, `allow_external_image_previews=false`, "
+        "`federation_enabled=false`, and `otel_enabled=false`.\n"
+        "- **SSRF & DNS Rebinding Defense**: Blocks loopback, RFC1918, "
+        "link-local, NAT64, and metadata IPs across every redirect hop.\n"
+        "- **Scoped RBAC & Constant-Time Auth**: Indexed SHA-256 hashed API keys "
+        "with rotation, expiry, and `multi_user` tenant isolation.\n"
+        "- **No Raw Query Telemetry**: Metrics and optional OTel spans never "
+        "record user search strings or credentials.\n",
+    ),
+    (
+        "multilingual-guide.md",
+        "Multilingual Tokenization & Search Profiles",
+        "docs",
+        "# Multilingual Tokenization & Search Profiles\n\n"
+        "Script-aware profiles avoid applying English stemming to other scripts:\n\n"
+        "- **European**: English (Porter), Spanish, French, German, Portuguese, Italian\n"
+        "- **Indic**: Hindi (`निजी खोज इंजन`), Bengali (`ব্যক্তিগত অনুসন্ধান`), "
+        "Odia (`ବ୍ୟକ୍ତିଗତ ସନ୍ଧାନ`)\n"
+        "- **CJK**: Japanese (`検索エンジン`), Korean (`검색 엔진`), "
+        "Chinese (`搜索引擎`) with overlapping bigram segmentation\n",
+    ),
+)
+
+
+@router.post("/ingest/starter-pack", response_model=IngestResultSchema, status_code=201)
+async def ingest_starter_pack(
+    request: Request,
+    container: ContainerDep,
+    principal: IndexAuthDep,
+) -> IngestResultSchema:
+    """Index 6 local built-in Markdown/Python reference docs for immediate first-run exploration."""
+    mode = container.settings.deployment_mode
+    doc_owner = principal.owner_id if mode == "multi_user" else None
+    emb_status = container.model_manager.status()
+    indexed_ids: list[int] = []
+    with container.ingest_lock, container.db.session() as session:
+        for fname, title, doc_type, content in _STARTER_DOCS:
+            raw = content.encode("utf-8")
+            synthetic_url = f"https://local.invalid/starter-pack/{fname}"
+            ingested = await asyncio.to_thread(
+                parse_local_document,
+                filename=fname,
+                data=raw,
+                source_url=synthetic_url,
+                max_bytes=container.settings.max_upload_bytes,
+            )
+            parsed_page = ingested.parsed_page
+            if not parsed_page.title or parsed_page.title == fname:
+                from dataclasses import replace
+
+                parsed_page = replace(parsed_page, title=title)
+            doc = container.document_indexer.index_parsed_page(
+                session,
+                parsed_page,
+                http_status=200,
+                doc_type=doc_type,
+                file_type=ingested.file_type,
+                programming_lang=ingested.programming_lang,
+                owner_id=doc_owner,
+            )
+            if (
+                emb_status.enabled
+                and emb_status.available
+                and container.embedding_generator.ensure_document_embedding(session, doc)
+            ):
+                container.vector_store.invalidate_cache()
+            indexed_ids.append(doc.id)
+        record_audit_event(
+            session,
+            action="ingest_starter_pack",
+            target="starter_pack",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"indexed={len(indexed_ids)}",
+        )
+    container.bump_corpus_revision()
+    return IngestResultSchema(indexed_count=len(indexed_ids), document_ids=indexed_ids)
+
+
 # --- Saved Searches ---
 
 

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Header, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.config import Settings, get_settings
 from app.database.models import ApiKey
@@ -109,21 +109,23 @@ def _verify_credentials(
     if container is not None:
         digest = hash_api_key(provided) if provided else None
         with container.db.session() as session:
-            active_rows = list(
-                session.scalars(select(ApiKey).where(ApiKey.is_active.is_(True)).limit(500))
-            )
-            for candidate in active_rows:
-                exp = candidate.expires_at
-                if exp is not None:
-                    exp_utc = exp if exp.tzinfo is not None else exp.replace(tzinfo=UTC)
-                    if exp_utc <= now:
-                        continue
-                has_db_keys = True
-                if digest is not None and hmac.compare_digest(candidate.key_hash, digest):
-                    matched_row = candidate
-                    break
+            # O(1) indexed hash lookup confirmed with constant-time compare_digest (no 500-key cap).
+            if digest is not None:
+                candidate = session.scalar(
+                    select(ApiKey).where(ApiKey.is_active.is_(True), ApiKey.key_hash == digest)
+                )
+                if candidate is not None:
+                    exp = candidate.expires_at
+                    exp_utc = (
+                        exp if (exp is None or exp.tzinfo is not None) else exp.replace(tzinfo=UTC)
+                    )
+                    if (exp_utc is None or exp_utc > now) and hmac.compare_digest(
+                        candidate.key_hash, digest
+                    ):
+                        matched_row = candidate
+                        has_db_keys = True
             if matched_row is not None:
-                # Throttle last_used_at updates to at most once every 60s across all active keys.
+                # Throttle last_used_at updates to at most once every 60s.
                 last = matched_row.last_used_at
                 last_utc = (
                     last.replace(tzinfo=UTC) if (last is not None and last.tzinfo is None) else last
@@ -131,6 +133,16 @@ def _verify_credentials(
                 if last_utc is None or (now - last_utc).total_seconds() >= 60:
                     matched_row.last_used_at = now
                 session.expunge(matched_row)
+            elif not expected:
+                active_any = session.scalar(
+                    select(ApiKey.id)
+                    .where(
+                        ApiKey.is_active.is_(True),
+                        or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > now),
+                    )
+                    .limit(1)
+                )
+                has_db_keys = active_any is not None
 
     if not expected and not has_db_keys:
         _audit_auth_failure(request, required_scope=required_scope, reason="unconfigured")

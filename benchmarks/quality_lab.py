@@ -981,10 +981,14 @@ def main() -> None:
         assert isinstance(held_out, dict)
         bm25f = held_out["bm25f"]
         hyb = held_out["hybrid_rrf_reranked"]
+        cl_eval = report["clustering_eval"]
+        assert isinstance(cl_eval, dict)
         if bm25f["mrr"] < 0.85 or bm25f["ndcg@10"] < 0.85:
             sys.exit(f"REGRESSION: held-out bm25f {bm25f}")
         if hyb["mrr"] < 0.80 or hyb["ndcg@10"] < 0.80:
             sys.exit(f"REGRESSION: held-out hybrid_rrf_reranked {hyb}")
+        if float(cl_eval["purity"]) < 0.90 or float(cl_eval["pair_f1"]) < 0.70:
+            sys.exit(f"REGRESSION: clustering_eval {cl_eval}")
 
 
 if __name__ == "__main__":

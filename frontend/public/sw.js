@@ -1,11 +1,78 @@
-/* Private Search Engine Privacy-First PWA Service Worker (v7) */
-const STATIC_CACHE = 'pse-static-v7';
-const SEARCH_CACHE = 'pse-search-v7';
-const APP_SHELL = ['/', '/index.html', '/icon.svg', '/manifest.webmanifest'];
+/* Private Search Engine Privacy-First PWA Service Worker (v8) */
+const STATIC_CACHE = 'pse-static-v8';
+const SEARCH_CACHE = 'pse-search-v8';
+const APP_SHELL = [
+  '/',
+  '/index.html',
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/manifest.webmanifest',
+];
 const MAX_SEARCH_CACHE_ENTRIES = 50;
 const SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const PREFS_DB_NAME = 'pse-sw-prefs';
+const PREFS_STORE = 'kv';
+const PREFS_KEY = 'offline_cache_enabled';
 
 let offlineSearchCachingEnabled = false;
+let prefsLoadPromise = null;
+
+function openPrefsDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(PREFS_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(PREFS_STORE)) {
+        db.createObjectStore(PREFS_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function persistOfflinePref(enabled) {
+  try {
+    const db = await openPrefsDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(PREFS_STORE, 'readwrite');
+      tx.objectStore(PREFS_STORE).put(Boolean(enabled), PREFS_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Non-fatal in private browsing contexts where IndexedDB is restricted
+  }
+}
+
+async function loadOfflinePref() {
+  if (prefsLoadPromise) return prefsLoadPromise;
+  prefsLoadPromise = openPrefsDb()
+    .then(
+      (db) =>
+        new Promise((resolve) => {
+          const tx = db.transaction(PREFS_STORE, 'readonly');
+          const getReq = tx.objectStore(PREFS_STORE).get(PREFS_KEY);
+          getReq.onsuccess = () => {
+            offlineSearchCachingEnabled = Boolean(getReq.result);
+            db.close();
+            resolve(offlineSearchCachingEnabled);
+          };
+          getReq.onerror = () => {
+            db.close();
+            resolve(false);
+          };
+        }),
+    )
+    .catch(() => false);
+  return prefsLoadPromise;
+}
 
 const NEVER_CACHE_PREFIXES = [
   '/api/v1/admin',
@@ -40,6 +107,7 @@ async function pruneSearchCache() {
 }
 
 async function readCacheStats() {
+  await loadOfflinePref();
   const cache = await caches.open(SEARCH_CACHE);
   const keys = await cache.keys();
   return { cacheName: SEARCH_CACHE, entries: keys.length, enabled: offlineSearchCachingEnabled };
@@ -54,9 +122,11 @@ self.addEventListener('message', (event) => {
   }
   if (data.type === 'SET_OFFLINE_CACHE') {
     offlineSearchCachingEnabled = Boolean(data.enabled);
-    if (!offlineSearchCachingEnabled) {
-      event.waitUntil(clearSearchCache());
-    }
+    prefsLoadPromise = Promise.resolve(offlineSearchCachingEnabled);
+    const work = persistOfflinePref(offlineSearchCachingEnabled).then(() =>
+      offlineSearchCachingEnabled ? undefined : clearSearchCache(),
+    );
+    event.waitUntil(work);
     return;
   }
   if (data.type === 'CLEAR_SEARCH_CACHE') {
@@ -91,6 +161,7 @@ self.addEventListener('activate', (event) => {
             .map((k) => caches.delete(k)),
         ),
       )
+      .then(() => loadOfflinePref())
       .then(() => self.clients.claim()),
   );
 });
@@ -113,59 +184,63 @@ self.addEventListener('fetch', (event) => {
     const isBookmarks = (url.searchParams.get('vertical') || '').toLowerCase() === 'bookmarks';
     const isFederated =
       url.searchParams.get('federated') === 'true' || url.searchParams.get('federated') === '1';
-    if (!offlineSearchCachingEnabled || isPrivate || isBookmarks || isFederated) return;
+    if (isPrivate || isBookmarks || isFederated) return;
 
     event.respondWith(
-      fetch(req)
-        .then((response) => {
-          const cc = (response.headers.get('cache-control') || '').toLowerCase();
-          const disallowStore = cc.includes('no-store') || cc.includes('private');
-          if (response.ok && !disallowStore) {
-            const headers = new Headers(response.headers);
-            headers.set('X-PSE-Cached-At', String(Date.now()));
-            const writePromise = response
-              .clone()
-              .blob()
-              .then((body) =>
-                caches.open(SEARCH_CACHE).then((cache) =>
-                  cache
-                    .put(
-                      req,
-                      new Response(body, {
-                        status: response.status,
-                        statusText: response.statusText,
-                        headers,
-                      }),
-                    )
-                    .then(() => pruneSearchCache()),
-                ),
-              )
-              .catch(() => undefined);
-            event.waitUntil(writePromise);
-          }
-          return response;
-        })
-        .catch(async () => {
-          const cache = await caches.open(SEARCH_CACHE);
-          const cached = await cache.match(req);
-          if (cached) {
-            const ts = Number(cached.headers.get('X-PSE-Cached-At') || 0);
-            if (!ts || Date.now() - ts <= SEARCH_CACHE_TTL_MS) {
-              const headers = new Headers(cached.headers);
-              headers.set('X-PSE-Cache', 'offline');
-              return new Response(cached.body, {
-                status: cached.status,
-                statusText: cached.statusText,
-                headers,
-              });
+      loadOfflinePref().then((enabled) => {
+        if (!enabled) {
+          return fetch(req);
+        }
+        return fetch(req)
+          .then((response) => {
+            const cc = (response.headers.get('cache-control') || '').toLowerCase();
+            const disallowStore = cc.includes('no-store') || cc.includes('private');
+            if (response.ok && !disallowStore) {
+              const headers = new Headers(response.headers);
+              headers.set('X-PSE-Cached-At', String(Date.now()));
+              const copy = response.clone();
+              void copy
+                .blob()
+                .then((body) =>
+                  caches.open(SEARCH_CACHE).then((cache) =>
+                    cache
+                      .put(
+                        req,
+                        new Response(body, {
+                          status: response.status,
+                          statusText: response.statusText,
+                          headers,
+                        }),
+                      )
+                      .then(() => pruneSearchCache()),
+                  ),
+                )
+                .catch(() => undefined);
             }
-            await cache.delete(req);
-          }
-          return new Response(
-            JSON.stringify({ detail: 'Offline and no valid cached results found.' }),
-            { status: 503, headers: { 'Content-Type': 'application/json' } },
-          );
-        }),
+            return response;
+          })
+          .catch(async () => {
+            const cache = await caches.open(SEARCH_CACHE);
+            const cached = await cache.match(req);
+            if (cached) {
+              const ts = Number(cached.headers.get('X-PSE-Cached-At') || 0);
+              if (!ts || Date.now() - ts <= SEARCH_CACHE_TTL_MS) {
+                const headers = new Headers(cached.headers);
+                headers.set('X-PSE-Cache', 'offline');
+                return new Response(cached.body, {
+                  status: cached.status,
+                  statusText: cached.statusText,
+                  headers,
+                });
+              }
+              await cache.delete(req);
+            }
+            return new Response(
+              JSON.stringify({ detail: 'Offline and no valid cached results found.' }),
+              { status: 503, headers: { 'Content-Type': 'application/json' } },
+            );
+          });
+      }),
     );
     return;
   }

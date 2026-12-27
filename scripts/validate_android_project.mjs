@@ -70,4 +70,23 @@ for (const required of [
   }
 }
 
+for (const requiredFile of ['LocalSearchEngine.kt', 'LocalLoopbackServer.kt']) {
+  const full = path.join(
+    root,
+    'android',
+    'app',
+    'src',
+    'main',
+    'java',
+    'io',
+    'github',
+    'whynotayush',
+    'privatesearch',
+    requiredFile,
+  );
+  if (!fs.existsSync(full)) {
+    throw new Error(`Missing Android dual-mode source file: ${requiredFile}`);
+  }
+}
+
 console.log(`ANDROID_PROJECT_VALID_OK (v${expectedVersion})`);

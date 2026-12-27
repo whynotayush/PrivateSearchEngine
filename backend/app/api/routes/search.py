@@ -142,7 +142,11 @@ async def search_documents_post(
                 owner_id=principal.owner_id,
                 enforce_tenant=enforce_tenant,
             )
-            if payload.federated and container.settings.federation_enabled:
+            if (
+                payload.federated
+                and container.settings.federation_enabled
+                and not payload.private_mode
+            ):
                 res = await service.merge_federated_results(
                     res, q=payload.q, mode=res.effective_mode, vertical=payload.vertical
                 )

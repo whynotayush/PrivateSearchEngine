@@ -2,6 +2,22 @@
 
 All notable changes to Private Search Engine are documented in this file.
 
+## [1.0.0] - 2026-12-27
+
+### Added
+- **Dual-Mode Standalone Android APK (`android/`)**: Built-in on-device SQLite search engine (`LocalSearchEngine.kt`, FTS5 with FTS4/LIKE fallback) + loopback-only `127.0.0.1:0` server (`LocalLoopbackServer.kt`, strict `Host`/`Origin` enforcement) serving the compiled React UI with zero remote server required. Includes 1-click starter pack, public URL crawler (SSRF-guarded), local document upload (`ACTION_OPEN_DOCUMENT`), instant answers, bookmarks, adaptive launcher icon (`mipmap-anydpi-v26`), app shortcuts (`shortcuts.xml`), `ACTION_PROCESS_TEXT`/`ACTION_SEND` intents, and one-tap switcher to self-hosted server mode.
+- **Self-Contained Desktop Installers with Bundled Sidecar (`backend/launcher.py`, `src-tauri/`, `.github/workflows/desktop.yml`)**: PyInstaller-bundled FastAPI sidecar (`pse-backend`) with embedded worker, OS app-data SQLite store, `0600` admin key injected strictly inside the native Tauri v2 WebView, loopback `Host`/`Origin` middleware, multi-size `.ico`/`.icns`/PNG icons, and GitHub Actions matrix shipping Windows (`.exe` NSIS + `.msi`), macOS (`.dmg`), and Linux (`.AppImage` + `.deb`).
+- **First-Run Onboarding & Starter Reference Pack (`POST /api/v1/ingest/starter-pack`, `OnboardingCard.tsx`)**: One-click indexing of 6 local Markdown/Python reference docs, drag-and-drop file upload zone, and quick crawl CTA when the index is empty.
+- **Expanded Zero-Network Instant Answers (`app/retrieval/instant_answers.py`, `InstantAnswerCard.tsx`)**: Added percentage calculations, hex↔RGB↔HSL color conversion with live swatch preview, Unix timestamps, date calculations, UUID/SHA-256/HTTP status developer utilities, and IPv4 CIDR subnet calculations.
+- **Responsive Mobile & Result Polish (`MobileMenuSheet.tsx`, `SearchSkeleton.tsx`, `ResultCard.tsx`, `manifest.webmanifest`)**: Mobile overflow menu (`<640px`, `44px` touch targets), collapsed operator chips toggle, animated loading skeletons, deterministic local domain monograms + breadcrumb URLs (zero external favicon leaks), and real PNG PWA icons (`icon-192.png`, `icon-512.png`, `icon-maskable-512.png`).
+
+### Fixed & Hardened
+- **Private Mode Leak Fixes**: Blocked remote `merge_federated_results` on `POST /api/v1/search` when `private_mode=true` (`search.py`), and blocked `GET /api/v1/suggest` calls in `SearchBar.tsx` when `privateMode=true`.
+- **Auth & Federation Scalability/Hardening**: Replaced O(N) `limit(500)` API key scan with O(1) indexed `key_hash` lookup + `hmac.compare_digest` (`auth.py`). Enforced per-peer federation rate limiting (`429 Retry-After`) before crypto verification and narrowed Ed25519 lookup by `x-pse-federation-peer` (`federation.py`).
+- **Image Proxy & Clustering Fixes**: URL-encoded `img_url` with `quote(..., safe="")`, prefixed relative proxy paths with `getServerOrigin()`, added graceful `onError` preview fallback (`ImageResultGrid.tsx`), stripped query operators for `select_knowledge_card`, skipped clustering on `code`/`images`, and improved clustering quality (`purity = 1.0`, `pair_f1 = 1.0`, `collapsed_count = 2.0` in `quality_lab.py` regression gate).
+- **Persistent Service Worker Preferences (`sw.js` `v8`)**: Persisted `offlineSearchCachingEnabled` in IndexedDB (`pse-sw-prefs`) across SW restarts and removed async `event.waitUntil` calls.
+- **Tauri v2 Build Fix**: Resolved the `v0.7.0` `beforeBuildCommand` double-`frontend/` path error, added `src-tauri/icons/`, switched to SHA-pinned `tauri-apps/tauri-action`, and bumped extension (`1.0.0`) and Helm chart (`1.0.0`).
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

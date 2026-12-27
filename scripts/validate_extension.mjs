@@ -83,10 +83,13 @@ const swSrc = fs.readFileSync(path.join(repoRoot, 'frontend/public/sw.js'), 'utf
 new vm.Script(swSrc, { filename: 'sw.js' });
 if (
   !swSrc.includes('no-store') ||
-  !swSrc.includes('pse-search-v7') ||
+  !swSrc.includes('pse-search-v8') ||
+  !swSrc.includes('pse-sw-prefs') ||
   !swSrc.includes('GET_CACHE_STATS') ||
   !swSrc.includes('/api/v1/federation')
 ) {
-  throw new Error('sw.js must honor no-store, v7 cache, GET_CACHE_STATS, and skip federation');
+  throw new Error(
+    'sw.js must honor no-store, v8 cache, IDB persistence, GET_CACHE_STATS, and skip federation',
+  );
 }
 console.log('EXTENSION_AND_SW_VALID_OK');

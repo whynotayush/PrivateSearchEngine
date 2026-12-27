@@ -7,6 +7,7 @@ import math
 import time
 from collections import Counter
 from datetime import UTC, date, datetime
+from urllib.parse import quote
 
 from sqlalchemy import select
 
@@ -252,7 +253,11 @@ class SearchService:
             raw_clusters: list[CandidateCluster] = []
             clustered_count = 0
             cluster_by_primary_id: dict[int, tuple[str, list[RetrievedCandidate], str]] = {}
-            if use_clustering and len(candidates) > 1:
+            if (
+                use_clustering
+                and effective_vertical not in {"code", "images"}
+                and len(candidates) > 1
+            ):
                 candidates, raw_clusters, clustered_count = cluster_candidates(candidates)
                 for cl in raw_clusters:
                     cluster_by_primary_id[cl.primary.document.id] = (
@@ -288,8 +293,9 @@ class SearchService:
                 if use_prf and total_results > 0 and page == 1
                 else []
             )
+            kc_query = " ".join(parsed.all_positive_terms).strip() or parsed.raw_query
             raw_kc = (
-                select_knowledge_card(parsed.raw_query, candidates)
+                select_knowledge_card(kc_query, candidates)
                 if page == 1 and total_results > 0
                 else None
             )
@@ -315,8 +321,13 @@ class SearchService:
             start_idx = (page - 1) * resolved_page_size
             page_slice = candidates[start_idx : start_idx + resolved_page_size]
 
-            # Fetch deferred main_text only for the paginated slice returned to the client
+            # Fetch deferred main_text for the paginated slice AND any clustered sibling items
             slice_ids = [cand.document.id for cand in page_slice]
+            for cand in page_slice:
+                cl_entry = cluster_by_primary_id.get(cand.document.id)
+                if cl_entry:
+                    slice_ids.extend(m.document.id for m in cl_entry[1])
+            slice_ids = list(dict.fromkeys(slice_ids))
             main_texts: dict[int, str] = {}
             if slice_ids:
                 for doc_id_val, text_val in session.execute(
@@ -353,8 +364,10 @@ class SearchService:
                         first_img = raw_imgs[0]
                         img_url = str(first_img.get("image_url") or "")
                         if img_url:
+                            encoded_img = quote(img_url, safe="")
                             proxy_url = (
-                                f"{self.container.settings.api_prefix}/images/proxy?url={img_url}"
+                                f"{self.container.settings.api_prefix}/images/proxy?url="
+                                f"{encoded_img}"
                                 if self.container.settings.allow_image_proxy
                                 else None
                             )

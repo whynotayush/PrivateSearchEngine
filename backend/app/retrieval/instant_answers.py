@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import ast
+import colorsys
+import hashlib
+import ipaddress
 import math
 import operator
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 
 _MAX_AST_NODES = 64
 _MAX_EXPONENT = 64
@@ -321,9 +326,216 @@ def _try_unit_conversion(query: str) -> InstantAnswer | None:
     )
 
 
+_HTTP_STATUS: dict[int, tuple[str, str]] = {
+    200: ("OK", "Request succeeded."),
+    201: ("Created", "New resource created."),
+    204: ("No Content", "Succeeded with empty response body."),
+    301: ("Moved Permanently", "Permanent redirect to a new URL."),
+    302: ("Found", "Temporary redirect."),
+    304: ("Not Modified", "Cached representation is still valid."),
+    400: ("Bad Request", "Client sent malformed syntax or parameters."),
+    401: ("Unauthorized", "Authentication is required."),
+    403: ("Forbidden", "Authenticated caller lacks permission."),
+    404: ("Not Found", "Requested resource does not exist."),
+    409: ("Conflict", "Request conflicts with current state."),
+    413: ("Payload Too Large", "Request body exceeds configured limit."),
+    422: ("Unprocessable Entity", "Payload failed validation rules."),
+    429: ("Too Many Requests", "Rate limit exceeded; honor Retry-After."),
+    500: ("Internal Server Error", "Unhandled server error."),
+    502: ("Bad Gateway", "Invalid upstream response."),
+    503: ("Service Unavailable", "Server overloaded or temporarily unavailable."),
+    504: ("Gateway Timeout", "Upstream service timed out."),
+}
+
+_PCT_OF_RE = re.compile(
+    r"^\s*(?:what\s+is\s+)?(?P<pct>-?\d+(?:\.\d+)?)\s*%\s+of\s+(?P<base>-?\d+(?:\.\d+)?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+_AS_PCT_OF_RE = re.compile(
+    r"^\s*(?P<part>-?\d+(?:\.\d+)?)\s+(?:is\s+what|as)\s+%\s+of\s+(?P<whole>-?\d+(?:\.\d+)?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+_HEX_COLOR_RE = re.compile(r"^\s*#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\s*$")
+_RGB_COLOR_RE = re.compile(
+    r"^\s*rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)\s*$",
+    re.IGNORECASE,
+)
+_UNIX_TS_RE = re.compile(r"^\s*(?:unix|timestamp|epoch)\s+(\d{9,13})\s*$", re.IGNORECASE)
+_DAYS_UNTIL_RE = re.compile(r"^\s*days\s+(?:until|to)\s+(\d{4}-\d{2}-\d{2})\s*$", re.IGNORECASE)
+_DAYS_FROM_NOW_RE = re.compile(r"^\s*(\d{1,5})\s+days?\s+from\s+(?:now|today)\s*$", re.IGNORECASE)
+_HTTP_STATUS_RE = re.compile(r"^\s*(?:http|status)\s+(\d{3})\s*$", re.IGNORECASE)
+_SHA256_RE = re.compile(r"^\s*sha256\s+(.{1,120})\s*$", re.IGNORECASE)
+
+
+def _try_percentage(query: str) -> InstantAnswer | None:
+    m = _PCT_OF_RE.match(query)
+    if m:
+        pct, base = float(m.group("pct")), float(m.group("base"))
+        return InstantAnswer(
+            kind="percentage",
+            expression=f"{m.group('pct')}% of {m.group('base')}",
+            value=_format_number((pct / 100.0) * base),
+            detail="Computed locally",
+        )
+    m2 = _AS_PCT_OF_RE.match(query)
+    if m2:
+        part, whole = float(m2.group("part")), float(m2.group("whole"))
+        if whole == 0:
+            return None
+        return InstantAnswer(
+            kind="percentage",
+            expression=f"{m2.group('part')} / {m2.group('whole')} × 100",
+            value=f"{_format_number((part / whole) * 100.0)}%",
+            detail="Computed locally",
+        )
+    return None
+
+
+def _try_color(query: str) -> InstantAnswer | None:
+    if not query.strip().startswith("#") and not query.strip().lower().startswith("rgb("):
+        return None
+    hm = _HEX_COLOR_RE.match(query)
+    if hm:
+        h = hm.group(1)
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        hue, lum, sat = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+        return InstantAnswer(
+            kind="color",
+            expression=f"#{h.lower()}",
+            value=f"rgb({r}, {g}, {b})",
+            detail=f"hsl({round(hue * 360)}, {round(sat * 100)}%, {round(lum * 100)}%)",
+        )
+    rm = _RGB_COLOR_RE.match(query)
+    if rm:
+        r, g, b = int(rm.group(1)), int(rm.group(2)), int(rm.group(3))
+        if max(r, g, b) > 255:
+            return None
+        hue, lum, sat = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+        return InstantAnswer(
+            kind="color",
+            expression=f"rgb({r}, {g}, {b})",
+            value=f"#{r:02x}{g:02x}{b:02x}",
+            detail=f"hsl({round(hue * 360)}, {round(sat * 100)}%, {round(lum * 100)}%)",
+        )
+    return None
+
+
+def _try_date_time(query: str) -> InstantAnswer | None:
+    low = query.strip().lower()
+    if low in {"unix now", "timestamp now", "epoch now"}:
+        now = datetime.now(UTC)
+        return InstantAnswer(
+            kind="timestamp",
+            expression="Current UTC Unix timestamp",
+            value=str(int(now.timestamp())),
+            detail=now.isoformat().replace("+00:00", "Z"),
+        )
+    if low == "today":
+        today = datetime.now(UTC).date()
+        return InstantAnswer(
+            kind="date",
+            expression="Today (UTC)",
+            value=today.isoformat(),
+            detail=today.strftime("%A, %B %d, %Y"),
+        )
+    um = _UNIX_TS_RE.match(query)
+    if um:
+        raw = int(um.group(1))
+        secs = raw / 1000.0 if len(um.group(1)) == 13 else float(raw)
+        try:
+            dt = datetime.fromtimestamp(secs, tz=UTC)
+        except (OSError, OverflowError, ValueError):
+            return None
+        return InstantAnswer(
+            kind="timestamp",
+            expression=f"Unix {raw} → UTC",
+            value=dt.strftime("%Y-%m-%d %H:%M:%S UTC"),
+            detail=dt.isoformat(),
+        )
+    dm = _DAYS_UNTIL_RE.match(query)
+    if dm:
+        try:
+            target = date.fromisoformat(dm.group(1))
+        except ValueError:
+            return None
+        delta = (target - datetime.now(UTC).date()).days
+        return InstantAnswer(
+            kind="date",
+            expression=f"Days until {target.isoformat()}",
+            value=f"{delta} day{'s' if abs(delta) != 1 else ''}",
+            detail=f"Target weekday: {target.strftime('%A')} (UTC)",
+        )
+    fm = _DAYS_FROM_NOW_RE.match(query)
+    if fm:
+        n = int(fm.group(1))
+        target = datetime.now(UTC).date() + timedelta(days=n)
+        return InstantAnswer(
+            kind="date",
+            expression=f"{n} day(s) from today (UTC)",
+            value=target.isoformat(),
+            detail=target.strftime("%A, %B %d, %Y"),
+        )
+    return None
+
+
+def _try_dev_utils(query: str) -> InstantAnswer | None:
+    low = query.strip().lower()
+    if low in {"uuid", "uuid4", "generate uuid"}:
+        return InstantAnswer(
+            kind="developer",
+            expression="Random UUID v4",
+            value=str(uuid.uuid4()),
+            detail="Generated locally using OS CSPRNG",
+        )
+    hm = _HTTP_STATUS_RE.match(query)
+    if hm:
+        code = int(hm.group(1))
+        info = _HTTP_STATUS.get(code)
+        if info:
+            return InstantAnswer(
+                kind="developer",
+                expression=f"HTTP {code}",
+                value=f"{code} {info[0]}",
+                detail=info[1],
+            )
+    sm = _SHA256_RE.match(query)
+    if sm:
+        text = sm.group(1)
+        return InstantAnswer(
+            kind="developer",
+            expression=f"SHA-256 ({len(text)} chars)",
+            value=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            detail="Computed locally (UTF-8)",
+        )
+    if "/" in query and " " not in query.strip():
+        try:
+            net = ipaddress.ip_network(query.strip(), strict=False)
+            if isinstance(net, ipaddress.IPv4Network):
+                usable = max(0, net.num_addresses - 2) if net.prefixlen < 31 else net.num_addresses
+                return InstantAnswer(
+                    kind="network",
+                    expression=f"CIDR {net}",
+                    value=f"{net.network_address} – {net.broadcast_address}",
+                    detail=f"Mask {net.netmask} · {net.num_addresses} total · {usable} usable",
+                )
+        except ValueError:
+            pass
+    return None
+
+
 def compute_instant_answer(query: str) -> InstantAnswer | None:
-    """Return a deterministic, zero-network instant answer for math, unit, or base queries."""
+    """Return a zero-network instant answer for math, unit, color, date, or dev queries."""
     cleaned = query.strip()
     if not cleaned or len(cleaned) > 128:
         return None
-    return _try_base_conversion(cleaned) or _try_unit_conversion(cleaned) or _try_math(cleaned)
+    return (
+        _try_color(cleaned)
+        or _try_date_time(cleaned)
+        or _try_dev_utils(cleaned)
+        or _try_percentage(cleaned)
+        or _try_base_conversion(cleaned)
+        or _try_unit_conversion(cleaned)
+        or _try_math(cleaned)
+    )

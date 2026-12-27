@@ -341,7 +341,7 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:8000/api/v1/health | grep -q '"database_ok":true'
-          curl -sf http://127.0.0.1:8000/api/v1/health | grep -q '"version":"0.7.0"'
+          curl -sf http://127.0.0.1:8000/api/v1/health | grep -q '"version":"1.0.0"'
           UNAUTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8000/api/v1/index/rebuild)
           test "$UNAUTH_STATUS" = "401" -o "$UNAUTH_STATUS" = "403"
           UNAUTH_METRICS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/metrics)

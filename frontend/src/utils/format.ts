@@ -17,3 +17,11 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
     return false;
   }
 }
+
+export function resolveImageSrc(rawUrl: string, serverOrigin: string): string {
+  if (!rawUrl) return '';
+  if (rawUrl.startsWith('/api/v1/images/proxy')) {
+    return `${serverOrigin}${rawUrl}`;
+  }
+  return rawUrl;
+}

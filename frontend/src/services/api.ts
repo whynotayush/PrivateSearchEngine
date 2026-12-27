@@ -553,6 +553,14 @@ export async function deleteSession(id: number, adminToken?: string): Promise<vo
   return requestJson<void>(`/sessions/${id}`, { method: 'DELETE', adminToken });
 }
 
+export async function ingestStarterPack(adminToken?: string): Promise<{
+  indexed_count: number;
+  document_ids: number[];
+  skipped: string[];
+}> {
+  return requestJson('/ingest/starter-pack', { method: 'POST', adminToken });
+}
+
 export async function rebuildIndex(adminToken: string): Promise<{
   total_documents: number;
   total_tokens: number;

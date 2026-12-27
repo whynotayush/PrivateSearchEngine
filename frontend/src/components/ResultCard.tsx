@@ -5,7 +5,6 @@ import {
   ChevronUp,
   ExternalLink,
   FileText,
-  Globe,
   Info,
   Trash2,
 } from 'lucide-react';
@@ -24,6 +23,42 @@ interface ResultCardProps {
   focused?: boolean;
 }
 
+const MONOGRAM_PALETTE = [
+  'bg-blue-600/15 text-blue-700 dark:text-blue-300',
+  'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300',
+  'bg-amber-600/15 text-amber-700 dark:text-amber-300',
+  'bg-violet-600/15 text-violet-700 dark:text-violet-300',
+  'bg-cyan-600/15 text-cyan-700 dark:text-cyan-300',
+  'bg-rose-600/15 text-rose-700 dark:text-rose-300',
+];
+
+function domainMonogram(domain: string): { letter: string; cls: string } {
+  const clean = domain.replace(/^www\./i, '').trim() || '?';
+  let hash = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    hash = (hash * 31 + clean.charCodeAt(i)) >>> 0;
+  }
+  return {
+    letter: clean[0]?.toUpperCase() || '?',
+    cls: MONOGRAM_PALETTE[hash % MONOGRAM_PALETTE.length]!,
+  };
+}
+
+function formatBreadcrumb(rawUrl: string, domain: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const segments = parsed.pathname
+      .split('/')
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((s) => decodeURIComponent(s));
+    if (segments.length === 0) return domain;
+    return `${domain} › ${segments.join(' › ')}`;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function ResultCard({
   result,
   onInspectDocument,
@@ -35,6 +70,8 @@ export function ResultCard({
   const [explainOpen, setExplainOpen] = useState(false);
   const safeLink = isSafeHttpUrl(result.url);
   const exp = result.explanation;
+  const monogram = domainMonogram(result.domain);
+  const breadcrumb = formatBreadcrumb(result.url, result.domain);
 
   return (
     <article
@@ -46,8 +83,13 @@ export function ResultCard({
       }`}
     >
       <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-[var(--fg-muted)]">
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[var(--fg)]">
-          <Globe className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+        <span
+          aria-hidden="true"
+          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-bold ${monogram.cls}`}
+        >
+          {monogram.letter}
+        </span>
+        <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--fg)]">
           {result.domain}
         </span>
         {result.federated_peer && (
@@ -55,8 +97,8 @@ export function ResultCard({
             peer:{result.federated_peer}
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate font-mono" title={result.url}>
-          {result.url}
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={result.url}>
+          {breadcrumb}
         </span>
       </div>
 

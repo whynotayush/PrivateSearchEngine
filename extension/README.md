@@ -1,4 +1,4 @@
-# Private Search Engine Companion Extension (v0.7.0)
+# Private Search Engine Companion Extension (v1.0.0)
 
 Clean-room cross-browser **Manifest V3** extension supporting **Firefox 121+** and **Chromium 121+**.
 

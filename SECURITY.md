@@ -1,6 +1,6 @@
 # Security Policy
 
-## Security Model Overview (v0.7.0)
+## Security Model Overview (v1.0.0)
 
 Private Search Engine is designed as a local-first, privacy-respecting search platform with defense-in-depth protections across crawling, ingestion, API access, distributed infrastructure, and browser rendering:
 
@@ -23,19 +23,20 @@ Private Search Engine is designed as a local-first, privacy-respecting search pl
 5. **Privacy-First Defaults, PWA & Browser Extension**:
    - Server search history (`PSE_STORE_SEARCH_HISTORY=false`) and PWA offline search caching (`PSE_OFFLINE_CACHE_ENABLED=false`) are **opt-in** by default.
    - `POST /api/v1/search` keeps sensitive queries out of URLs and returns `Cache-Control: no-store, private`.
-   - Service worker `sw.js` (`v6`) respects `Cache-Control: no-store`/`private`, skips requests carrying auth headers, bounds cached search entries (50 max, 24h TTL), and waits for explicit user reload confirmation.
-   - WebExtension MV3 (`v0.6.0`) requests `optional_host_permissions` for remote origins, warns on plain HTTP, uses strict DOM `textContent` (enforced by `scripts/validate_extension.mjs`), and never requests an admin key for search/queue operations.
+   - Service worker `sw.js` (`v8`) persists the opt-in offline caching toggle in IndexedDB (`pse-sw-prefs`), respects `Cache-Control: no-store`/`private`, skips requests carrying auth headers, bounds cached search entries (50 max, 24h TTL), and waits for explicit user reload confirmation.
+   - `SearchBar` suppresses `GET /api/v1/suggest` requests in Private Mode, and `POST /api/v1/search` skips federation merges when `private_mode=true`.
+   - WebExtension MV3 (`v1.0.0`) requests `optional_host_permissions` for remote origins, warns on plain HTTP, uses strict DOM `textContent` (enforced by `scripts/validate_extension.mjs`), and never requests an admin key for search/queue operations.
 6. **Injection, Rate Limiting & Headers**:
    - Parameterized SQLAlchemy queries, escaped FTS5/LIKE clauses, CSV formula neutralization (incl. NBSP/tab/CR/LF prefixes), and structured `{text, highlighted}` snippet rendering.
    - Atomic Redis Lua sliding-window rate limiter using Redis server `TIME`, explicit outage fallback (`memory`/`deny`), security headers applied even on early `400`/`413`/`429`/`500` responses, and log redaction for Bearer tokens and query parameters.
 7. **Verified Backups & Staged Restore**:
    - SQLite online `.backup()` and PostgreSQL `pg_dump` backups set `0600` permissions, run integrity verification, reject tampered SHA-256 checksums, prune old backups beyond `PSE_MAX_BACKUP_KEEP`, and stage restores cleanly (`confirmation_token="RESTORE:<filename>"`) without overwriting the live DB.
-8. **Image Proxy, Federation, Telemetry & Mobile/Desktop Hardening (v0.7.0)**:
-   - External image previews (`PSE_ALLOW_EXTERNAL_IMAGE_PREVIEWS=false`) and image proxy (`PSE_ALLOW_IMAGE_PROXY=false`) are disabled by default; proxy enforces SSRF checks, rejects SVG/active formats, and sends sandbox CSP + `nosniff`.
-   - Federation (`PSE_FEDERATION_ENABLED=false`) signs requests with HMAC-SHA256 or Ed25519, rejects timestamp skew > ±60s and replayed nonces, applies per-peer rate limits and circuit breakers, and validates peer URLs for SSRF.
+8. **Image Proxy, Federation, Telemetry & Mobile/Desktop Hardening (v1.0.0)**:
+   - External image previews (`PSE_ALLOW_EXTERNAL_IMAGE_PREVIEWS=false`) and image proxy (`PSE_ALLOW_IMAGE_PROXY=false`) are disabled by default; proxy enforces SSRF checks, rejects SVG/active formats, URL-encodes targets, and sends sandbox CSP + `nosniff`.
+   - Federation (`PSE_FEDERATION_ENABLED=false`) signs requests with HMAC-SHA256 or Ed25519, enforces per-peer rate limiting (`429 Retry-After`) before crypto verification, rejects timestamp skew > ±60s and replayed nonces, applies circuit breakers, and validates peer URLs for SSRF.
    - OpenTelemetry (`PSE_OTEL_ENABLED=false`) scrubs raw queries, tokens, and URLs before span export.
-   - Android APK requests only `INTERNET`, sets `allowBackup="false"`, blocks cleartext HTTP except `localhost`/`127.0.0.1`/`10.0.2.2`, disables file/content/mixed-content access, denies WebView permission prompts, and blocks unsafe URL schemes.
-   - Tauri v2 desktop config enforces strict CSP and least-privilege `core:default` capability.
+   - Android APK (`1.0.0`) runs a dual-mode on-device SQLite FTS5 engine behind a loopback-only `127.0.0.1:0` server enforcing strict `Host`/`Origin` checks (plus optional remote server mode), requests only `INTERNET`, sets `allowBackup="false"`, blocks cleartext HTTP except `localhost`/`127.0.0.1`/`10.0.2.2`, disables file/content/mixed-content access, denies WebView permission prompts, and blocks unsafe URL schemes.
+   - Tauri v2 desktop app (`1.0.0`) bundles a PyInstaller sidecar bound strictly to `127.0.0.1` with a loopback `Host`/`Origin` middleware, `0600` per-user admin key injected only into the native WebView window, strict CSP, and least-privilege `core:default` capability.
 
 ## Reporting Vulnerabilities
 

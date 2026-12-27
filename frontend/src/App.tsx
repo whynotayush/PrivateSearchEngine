@@ -7,6 +7,7 @@ import {
   Download,
   EyeOff,
   Layers,
+  Menu,
   Moon,
   Server,
   Settings,
@@ -23,9 +24,12 @@ import { FiltersBar } from './components/FiltersBar';
 import { ImageResultGrid } from './components/ImageResultGrid';
 import { InstantAnswerCard } from './components/InstantAnswerCard';
 import { KnowledgeCard } from './components/KnowledgeCard';
+import { MobileMenuSheet } from './components/MobileMenuSheet';
+import { OnboardingCard } from './components/OnboardingCard';
 import { QueryRefinementBar } from './components/QueryRefinementBar';
 import { ResultCard } from './components/ResultCard';
 import { SearchBar } from './components/SearchBar';
+import { SearchSkeleton } from './components/SearchSkeleton';
 import { SettingsModal } from './components/SettingsModal';
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { useLocalHistory } from './hooks/useLocalHistory';
@@ -177,12 +181,17 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [operatorsOpen, setOperatorsOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [corpusOpen, setCorpusOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
-  const [adminToken, setAdminToken] = useState('');
+  const [adminToken, setAdminToken] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return (window as Window & { __PSE_DESKTOP_TOKEN__?: string }).__PSE_DESKTOP_TOKEN__ ?? '';
+  });
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -783,7 +792,7 @@ export function App() {
                   showToast('Private mode active — POST search, no history, no cache.');
                 }
               }}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:min-h-0 ${
                 privateMode
                   ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'border-[var(--border)] hover:bg-[var(--surface-muted)]'
@@ -793,57 +802,68 @@ export function App() {
               <span className="sr-only sm:not-sr-only">Private</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setWorkspaceOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            >
-              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="sr-only sm:not-sr-only">Workspace</span>
-            </button>
+            <div className="hidden items-center gap-1.5 sm:flex">
+              <button
+                type="button"
+                onClick={() => setWorkspaceOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Workspace</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((prev) => !prev)}
+                aria-expanded={filtersOpen}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Filters</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCorpusOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Insights</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAdminOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <Server className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Crawl &amp; Index</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="Open search settings"
+                className="rounded-xl border border-[var(--border)] p-2 hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <Settings className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
 
             <button
               type="button"
-              onClick={() => setFiltersOpen((prev) => !prev)}
-              aria-expanded={filtersOpen}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open menu"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[var(--border)] hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:hidden"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="sr-only sm:not-sr-only">Filters</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCorpusOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            >
-              <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="sr-only sm:not-sr-only">Insights</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAdminOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            >
-              <Server className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="sr-only sm:not-sr-only">Crawl &amp; Index</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label="Open search settings"
-              className="rounded-xl border border-[var(--border)] p-2 hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            >
-              <Settings className="h-4 w-4" aria-hidden="true" />
+              <Menu className="h-4 w-4" aria-hidden="true" />
             </button>
 
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-              className="rounded-xl border border-[var(--border)] p-2 hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[var(--border)] p-2 hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:min-h-0 sm:min-w-0"
             >
               {theme === 'dark' ? (
                 <Sun className="h-4 w-4" aria-hidden="true" />
@@ -957,42 +977,74 @@ export function App() {
             </div>
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
-              <span>Operators:</span>
-              {[
-                { label: '"exact phrase"', insert: '""' },
-                { label: 'site:', insert: 'site:' },
-                { label: '-site:', insert: '-site:' },
-                { label: 'intitle:', insert: 'intitle:' },
-                { label: 'inurl:', insert: 'inurl:' },
-                { label: 'prog:', insert: 'prog:python' },
-                { label: 'symbol:', insert: 'symbol:' },
-                { label: 'lang:', insert: 'lang:en' },
-                { label: '!kw', insert: '!kw' },
-                { label: '!hyb', insert: '!hyb' },
-                { label: '!code', insert: '!code' },
-                { label: '!img', insert: '!img' },
-              ].map((op) => (
-                <button
-                  key={op.label}
-                  type="button"
-                  onClick={() =>
-                    setQuery(
-                      (prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${op.insert}`,
-                    )
-                  }
-                  className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
-                >
-                  {op.label}
-                </button>
-              ))}
+              <button
+                type="button"
+                aria-expanded={operatorsOpen}
+                onClick={() => setOperatorsOpen((prev) => !prev)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 font-medium text-[var(--fg)] hover:border-[var(--accent)]"
+              >
+                {operatorsOpen ? 'Hide Operators' : 'Operators'}
+              </button>
               <button
                 type="button"
                 onClick={() => setAdvancedOpen(true)}
-                className="rounded border border-[var(--border)] px-2 py-0.5 font-medium text-[var(--accent)] hover:bg-[var(--surface-muted)]"
+                className="rounded-lg border border-[var(--border)] px-2.5 py-1 font-medium text-[var(--accent)] hover:bg-[var(--surface-muted)]"
               >
                 Advanced Builder
               </button>
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((prev) => !prev)}
+                aria-expanded={filtersOpen}
+                className="rounded-lg border border-[var(--border)] px-2.5 py-1 font-medium text-[var(--fg-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--fg)] sm:hidden"
+              >
+                Filters
+              </button>
             </div>
+
+            {operatorsOpen && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+                {[
+                  { label: '"exact phrase"', insert: '""' },
+                  { label: 'site:', insert: 'site:' },
+                  { label: '-site:', insert: '-site:' },
+                  { label: 'intitle:', insert: 'intitle:' },
+                  { label: 'inurl:', insert: 'inurl:' },
+                  { label: 'prog:', insert: 'prog:python' },
+                  { label: 'symbol:', insert: 'symbol:' },
+                  { label: 'lang:', insert: 'lang:en' },
+                  { label: '!kw', insert: '!kw' },
+                  { label: '!hyb', insert: '!hyb' },
+                  { label: '!code', insert: '!code' },
+                  { label: '!img', insert: '!img' },
+                ].map((op) => (
+                  <button
+                    key={op.label}
+                    type="button"
+                    onClick={() =>
+                      setQuery(
+                        (prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${op.insert}`,
+                      )
+                    }
+                    className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                  >
+                    {op.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {health && health.indexed_documents === 0 && (
+              <OnboardingCard
+                adminToken={adminToken}
+                onIndexChanged={() => void loadSystemMetadata()}
+                onOpenAdmin={() => setAdminOpen(true)}
+                onRunStarterQuery={(sq) => {
+                  setQuery(sq);
+                  void executeSearch(sq, 1);
+                }}
+              />
+            )}
 
             {filtersOpen && (
               <div className="mt-6 w-full text-left">
@@ -1333,7 +1385,9 @@ export function App() {
                 </div>
               )}
 
-            {vertical === 'images' && searchResponse && searchResponse.results.length > 0 ? (
+            {loading ? (
+              <SearchSkeleton />
+            ) : vertical === 'images' && searchResponse && searchResponse.results.length > 0 ? (
               <ImageResultGrid
                 results={searchResponse.results}
                 allowExternalPreviews={Boolean(appSettings?.allow_external_image_previews)}
@@ -1504,6 +1558,18 @@ export function App() {
           setQuery(built);
           void executeSearch(built, 1);
         }}
+      />
+
+      <MobileMenuSheet
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        indexedDocuments={health?.indexed_documents}
+        filtersOpen={filtersOpen}
+        onOpenWorkspace={() => setWorkspaceOpen(true)}
+        onToggleFilters={() => setFiltersOpen((prev) => !prev)}
+        onOpenInsights={() => setCorpusOpen(true)}
+        onOpenAdmin={() => setAdminOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <WorkspaceModal
