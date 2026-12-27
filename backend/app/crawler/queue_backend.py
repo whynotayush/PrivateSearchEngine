@@ -512,7 +512,7 @@ class RedisListQueue:
             return 0
         if max_age_seconds is not None and hasattr(self._client, "lrange"):
             now = datetime.now(UTC)
-            cutoff = now - timedelta(seconds=max(1, max_age_seconds))
+            cutoff = now - timedelta(seconds=max(0, max_age_seconds))
             for raw in list(self._client.lrange(self.processing_key, 0, -1)):
                 decoded = raw if isinstance(raw, str) else raw.decode("utf-8")
                 try:
@@ -525,7 +525,7 @@ class RedisListQueue:
                         claimed_dt = datetime.fromisoformat(str(claimed_raw))
                         if claimed_dt.tzinfo is None:
                             claimed_dt = claimed_dt.replace(tzinfo=UTC)
-                        if claimed_dt >= cutoff:
+                        if claimed_dt > cutoff:
                             continue
                     except ValueError:
                         pass
