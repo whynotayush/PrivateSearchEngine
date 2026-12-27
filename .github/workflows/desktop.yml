@@ -133,7 +133,7 @@ jobs:
           mkdir -p desktop-dist
           find src-tauri/target/release/bundle -type f \( \
             -name "*.exe" -o -name "*.msi" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \
-          \) -exec cp {} desktop-dist/ \;
+          \) ! -name "linuxdeploy*" -exec cp {} desktop-dist/ \;
           ls -lh desktop-dist/
           test -n "$(ls -A desktop-dist)"
           (cd desktop-dist && sha256sum * > "SHA256SUMS-${{ matrix.platform }}-${VERSION}.txt")
