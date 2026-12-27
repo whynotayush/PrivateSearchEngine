@@ -149,7 +149,9 @@ def test_starter_pack_and_code_vertical(tmp_path: Path) -> None:
         assert any(r["programming_lang"] == "python" for r in s_code["results"])
 
         health = client.get("/api/v1/health").json()
-        assert health["version"] == "1.0.0"
+        assert health["version"] == "1.1.0"
+        assert "Ayush Anshuman Rout" in health["author"]
+        assert "github.com/whynotayush/PrivateSearchEngine" in health["repository"]
         assert health["indexed_documents"] == 6
     db.dispose()
 

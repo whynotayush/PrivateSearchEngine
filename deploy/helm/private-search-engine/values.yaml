@@ -1,11 +1,11 @@
 image:
   backend:
     repository: ghcr.io/whynotayush/private-search-backend
-    tag: "1.0.0"
+    tag: "1.1.0"
     pullPolicy: IfNotPresent
   frontend:
     repository: ghcr.io/whynotayush/private-search-frontend
-    tag: "1.0.0"
+    tag: "1.1.0"
     pullPolicy: IfNotPresent
 
 replicaCount:

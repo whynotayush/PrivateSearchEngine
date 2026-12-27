@@ -22,7 +22,9 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "Private Search Engine"
-    app_version: str = "1.0.0"
+    app_version: str = "1.1.0"
+    author_name: str = "Ayush Anshuman Rout (@whynotayush)"
+    repository_url: str = "https://github.com/whynotayush/PrivateSearchEngine"
     env: str = "development"
     debug: bool = False
     log_level: str = "INFO"

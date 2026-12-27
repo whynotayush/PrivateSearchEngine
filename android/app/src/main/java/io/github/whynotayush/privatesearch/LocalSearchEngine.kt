@@ -236,6 +236,17 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         return settingsJson()
     }
 
+    private fun ftsIndexedCount(): Int {
+        if (ftsMode != "fts5") return 0
+        return try {
+            readableDatabase.rawQuery("SELECT COUNT(*) FROM documents_fts", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     @Synchronized
     fun statsJson(): JSONObject {
         var totalDocs = 0
@@ -268,7 +279,7 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             .put("total_tokens", totalTokens)
             .put("avg_doc_length", avg)
             .put("vocabulary_size", vocab.size)
-            .put("fts5_documents", if (ftsMode == "fts5") totalDocs else 0)
+            .put("fts5_documents", ftsIndexedCount())
             .put("embeddings_enabled", false)
             .put("embeddings_available", false)
             .put("embedding_model_name", JSONObject.NULL)
@@ -552,26 +563,118 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         return arr
     }
 
-    private fun fetchAndIndexPublicUrl(rawUrl: String): Pair<Int, Int> {
+    private fun validatePublicHost(rawUrl: String): URI {
         val uri = URI(rawUrl)
         val scheme = uri.scheme?.lowercase(Locale.US) ?: throw IllegalArgumentException("Missing scheme")
         if (scheme != "http" && scheme != "https") {
             throw IllegalArgumentException("Only http/https URLs allowed")
         }
+        if (!uri.userInfo.isNullOrBlank()) {
+            throw SecurityException("Embedded URL credentials are not allowed")
+        }
         val host = uri.host ?: throw IllegalArgumentException("Missing host")
         val addrs = InetAddress.getAllByName(host)
         for (addr in addrs) {
-            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress) {
+            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) {
                 throw SecurityException("Blocked private or loopback target: $host")
             }
         }
-        val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 6000
-            readTimeout = 8000
-            instanceFollowRedirects = false
-            setRequestProperty("User-Agent", "PrivateSearchAndroid/$APP_VERSION")
+        return uri
+    }
+
+    private fun isAllowedByRobots(targetUri: URI): Boolean {
+        val portPart = if (targetUri.port != -1) ":${targetUri.port}" else ""
+        val robotsUrl = "${targetUri.scheme}://${targetUri.host}$portPart/robots.txt"
+        return try {
+            val conn = (URL(robotsUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "PrivateSearchAndroid/$APP_VERSION")
+            }
+            val code = conn.responseCode
+            if (code == 404 || code == 410) {
+                conn.disconnect()
+                return true
+            }
+            if (code == 401 || code == 403) {
+                conn.disconnect()
+                return false
+            }
+            if (code !in 200..299) {
+                conn.disconnect()
+                return true
+            }
+            val buf = ByteArrayOutputStream()
+            BufferedInputStream(conn.inputStream).use { stream ->
+                val chunk = ByteArray(2048)
+                while (buf.size() < 65_536) {
+                    val n = stream.read(chunk)
+                    if (n <= 0) break
+                    buf.write(chunk, 0, min(n, 65_536 - buf.size()))
+                }
+            }
+            conn.disconnect()
+            val text = buf.toString(StandardCharsets.UTF_8.name())
+            val reqPath = targetUri.rawPath.orEmpty().ifEmpty { "/" }
+            var inRelevantAgent = false
+            var longestAllow = -1
+            var longestDisallow = -1
+            for (rawLine in text.lineSequence()) {
+                val line = rawLine.substringBefore('#').trim()
+                if (line.isEmpty()) continue
+                val colon = line.indexOf(':')
+                if (colon <= 0) continue
+                val key = line.substring(0, colon).trim().lowercase(Locale.US)
+                val value = line.substring(colon + 1).trim()
+                when (key) {
+                    "user-agent" -> {
+                        val ua = value.lowercase(Locale.US)
+                        inRelevantAgent = ua == "*" || ua.contains("privatesearch")
+                    }
+                    "allow" -> if (inRelevantAgent && value.isNotEmpty() && reqPath.startsWith(value)) {
+                        longestAllow = max(longestAllow, value.length)
+                    }
+                    "disallow" -> if (inRelevantAgent && value.isNotEmpty() && reqPath.startsWith(value)) {
+                        longestDisallow = max(longestDisallow, value.length)
+                    }
+                }
+            }
+            longestDisallow < 0 || longestAllow >= longestDisallow
+        } catch (_: Exception) {
+            true
         }
-        val status = conn.responseCode
+    }
+
+    private fun fetchAndIndexPublicUrl(rawUrl: String): Pair<Int, Int> {
+        var currentUrl = rawUrl
+        var hops = 0
+        var conn: HttpURLConnection
+        var status: Int
+        while (true) {
+            val uri = validatePublicHost(currentUrl)
+            if (!isAllowedByRobots(uri)) {
+                throw SecurityException("Blocked by robots.txt policy: $currentUrl")
+            }
+            conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 8000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "PrivateSearchAndroid/$APP_VERSION")
+            }
+            status = conn.responseCode
+            if (status in setOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location").orEmpty().trim()
+                conn.disconnect()
+                if (location.isEmpty() || hops >= 3) {
+                    throw IllegalStateException("Redirect limit or missing Location header (HTTP $status)")
+                }
+                currentUrl = uri.resolve(location).toString()
+                hops += 1
+                continue
+            }
+            break
+        }
         if (status !in 200..299) {
             conn.disconnect()
             throw IllegalStateException("HTTP $status")
@@ -590,11 +693,11 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         val raw = buf.toString(StandardCharsets.UTF_8.name())
         val ct = conn.contentType.orEmpty().lowercase(Locale.US)
         val isHtml = ct.contains("html") || raw.contains("<html", ignoreCase = true)
-        val title = if (isHtml) extractHtmlTitle(raw).ifBlank { rawUrl } else rawUrl
+        val title = if (isHtml) extractHtmlTitle(raw).ifBlank { currentUrl } else currentUrl
         val body = if (isHtml) stripHtml(raw) else raw
         val desc = if (isHtml) extractMetaDescription(raw).ifBlank { body.take(180) } else body.take(180)
         upsertDocument(
-            url = rawUrl,
+            url = currentUrl,
             title = title,
             description = desc,
             mainText = body,
@@ -622,11 +725,11 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         val effectiveVertical = parsed.verticalOverride ?: vertical.lowercase(Locale.US)
         val activeDomain = domainFilter.trim().lowercase(Locale.US).ifBlank { parsed.siteInclude }
 
-        val candidateRows = loadCandidateRows(effectiveVertical)
+        val terms = parsed.positiveTerms
+        val candidateRows = loadCandidateRows(effectiveVertical, terms)
         val totalDocs = max(1, candidateRows.size)
         val avgDl = candidateRows.map { it.wordCount }.average().let { if (it.isNaN() || it <= 0.0) 1.0 else it }
 
-        val terms = parsed.positiveTerms
         val dfMap = mutableMapOf<String, Int>()
         for (term in terms) {
             dfMap[term] = candidateRows.count { row ->
@@ -922,7 +1025,16 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         return writableDatabase.delete("bookmarks", "id = ?", arrayOf(id.toString())) > 0
     }
 
-    private fun loadCandidateRows(vertical: String): List<DocRow> {
+    private fun buildFtsMatchQuery(terms: List<String>): String {
+        val safeTokens = terms
+            .map { it.replace(Regex("[^\\p{L}\\p{N}_]"), "") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(12)
+        return safeTokens.joinToString(" OR ") { "\"$it\"" }
+    }
+
+    private fun loadCandidateRows(vertical: String, positiveTerms: List<String> = emptyList()): List<DocRow> {
         if (vertical == "bookmarks") {
             val out = mutableListOf<DocRow>()
             readableDatabase.rawQuery(
@@ -955,18 +1067,59 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             }
             return out
         }
-        val where = when (vertical) {
-            "docs" -> "WHERE doc_type = 'docs'"
-            "code" -> "WHERE doc_type = 'code' OR programming_lang IS NOT NULL"
-            "documents" -> "WHERE doc_type = 'documents'"
-            "web" -> "WHERE doc_type = 'web'"
-            "images" -> "WHERE 0 = 1"
+        val verticalClause = when (vertical) {
+            "docs" -> "d.doc_type = 'docs'"
+            "code" -> "(d.doc_type = 'code' OR d.programming_lang IS NOT NULL)"
+            "documents" -> "d.doc_type = 'documents'"
+            "web" -> "d.doc_type = 'web'"
+            "images" -> "0 = 1"
             else -> ""
         }
+        val ftsQuery = buildFtsMatchQuery(positiveTerms)
+        if (ftsQuery.isNotEmpty() && (ftsMode == "fts5" || ftsMode == "fts4")) {
+            val ftsRows = try {
+                val ftsTable = if (ftsMode == "fts5") "documents_fts" else "documents_fts4"
+                val idCol = if (ftsMode == "fts5") "f.rowid" else "f.docid"
+                val extra = if (verticalClause.isNotEmpty()) "AND $verticalClause" else ""
+                val sql = "SELECT d.id, d.url, d.domain, d.title, d.meta_description, d.main_text, " +
+                    "d.language, d.doc_type, d.file_type, d.programming_lang, d.code_symbols, " +
+                    "d.word_count, d.crawled_at FROM documents d JOIN $ftsTable f ON d.id = $idCol " +
+                    "WHERE $ftsTable MATCH ? $extra LIMIT 250"
+                val matched = mutableListOf<DocRow>()
+                readableDatabase.rawQuery(sql, arrayOf(ftsQuery)).use { c ->
+                    while (c.moveToNext()) {
+                        matched.add(
+                            DocRow(
+                                id = c.getLong(0),
+                                url = c.getString(1),
+                                domain = c.getString(2),
+                                title = c.getString(3),
+                                metaDescription = c.getString(4),
+                                mainText = c.getString(5),
+                                language = c.getString(6) ?: "en",
+                                docType = c.getString(7),
+                                fileType = c.getString(8),
+                                programmingLang = c.getString(9),
+                                symbols = runCatching { JSONArray(c.getString(10)) }.getOrDefault(JSONArray()),
+                                wordCount = max(1, c.getInt(11)),
+                                crawledAt = c.getString(12),
+                            ),
+                        )
+                    }
+                }
+                matched
+            } catch (_: Exception) {
+                null
+            }
+            if (ftsRows != null && ftsRows.isNotEmpty()) {
+                return ftsRows
+            }
+        }
+        val where = if (verticalClause.isNotEmpty()) "WHERE $verticalClause" else ""
         val out = mutableListOf<DocRow>()
         readableDatabase.rawQuery(
-            "SELECT id, url, domain, title, meta_description, main_text, language, doc_type, " +
-                "file_type, programming_lang, code_symbols, word_count, crawled_at FROM documents $where",
+            "SELECT d.id, d.url, d.domain, d.title, d.meta_description, d.main_text, d.language, d.doc_type, " +
+                "d.file_type, d.programming_lang, d.code_symbols, d.word_count, d.crawled_at FROM documents d $where",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -1349,7 +1502,7 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
     )
 
     companion object {
-        const val APP_VERSION = "1.0.0"
+        const val APP_VERSION = "1.1.0"
         private const val DB_NAME = "pse_local.db"
         private const val DB_VERSION = 1
 

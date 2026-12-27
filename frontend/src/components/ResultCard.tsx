@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import {
   Bookmark,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   ExternalLink,
   FileText,
   Info,
@@ -68,10 +70,22 @@ export function ResultCard({
   focused = false,
 }: ResultCardProps) {
   const [explainOpen, setExplainOpen] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const safeLink = isSafeHttpUrl(result.url);
   const exp = result.explanation;
   const monogram = domainMonogram(result.domain);
   const breadcrumb = formatBreadcrumb(result.url, result.domain);
+
+  const handleCopyUrl = async () => {
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(result.url);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1600);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts
+    }
+  };
 
   return (
     <article
@@ -154,6 +168,25 @@ export function ResultCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCopyUrl()}
+            aria-label={`Copy link to ${result.title}`}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 py-1 text-xs font-medium text-[var(--fg)] hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          >
+            {copiedUrl ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                Copy link
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => onInspectDocument(result.document_id)}

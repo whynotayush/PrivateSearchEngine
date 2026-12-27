@@ -82,6 +82,14 @@ fn read_desktop_key(data_dir: &Path) -> Option<String> {
 fn spawn_sidecar(port: u16, data_dir: &Path) -> Option<Child> {
     let bin = find_sidecar_binary()?;
     let _ = fs::create_dir_all(data_dir);
+    let log_file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.join("sidecar.log"))
+        .ok();
+    let stderr_cfg = log_file
+        .map(Stdio::from)
+        .unwrap_or_else(Stdio::null);
     let mut cmd = Command::new(bin);
     cmd.args([
         "--host",
@@ -93,7 +101,7 @@ fn spawn_sidecar(port: u16, data_dir: &Path) -> Option<Child> {
     ])
     .stdin(Stdio::null())
     .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    .stderr(stderr_cfg);
 
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW

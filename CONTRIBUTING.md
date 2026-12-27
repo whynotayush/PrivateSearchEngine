@@ -1,6 +1,6 @@
 # Contributing to Private Search Engine
 
-Thank you for contributing to Private Search Engine.
+Thank you for contributing to Private Search Engine, created and maintained by **Ayush Anshuman Rout** ([@whynotayush](https://github.com/whynotayush)).
 
 ## Engineering Standards
 

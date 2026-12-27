@@ -1,7 +1,11 @@
 [package]
 name = "private-search-engine-desktop"
-version = "1.0.0"
+version = "1.1.0"
 description = "Self-contained Tauri v2 desktop app with bundled Private Search Engine sidecar"
+authors = ["Ayush Anshuman Rout <https://github.com/whynotayush>"]
+homepage = "https://github.com/whynotayush/PrivateSearchEngine"
+repository = "https://github.com/whynotayush/PrivateSearchEngine"
+license = "MIT OR Apache-2.0"
 edition = "2021"
 rust-version = "1.78"
 

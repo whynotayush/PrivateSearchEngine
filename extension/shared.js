@@ -1,4 +1,4 @@
-/* Clean-room shared utilities for Private Search Engine MV3 Companion (v1.0.0) */
+/* Clean-room shared utilities for Private Search Engine MV3 Companion (v1.1.0) — Ayush Anshuman Rout (@whynotayush) */
 (() => {
   const DEFAULT_BASE_URL = 'http://127.0.0.1:4173';
   const api = typeof browser !== 'undefined' ? browser : chrome;

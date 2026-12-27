@@ -11,7 +11,8 @@
     <string name="status_connected_direct">Server: %1$s</string>
     <string name="status_connected_shell">API: %1$s</string>
     <string name="dialog_server_title">Search Mode &amp; Server</string>
-    <string name="dialog_server_help">Leave blank to run the built-in offline SQLite search engine on this phone (zero server required). Or enter your self-hosted Private Search Engine URL (HTTPS recommended).</string>
+    <string name="dialog_server_help">Leave blank to run the built-in offline SQLite FTS5 search engine on this phone (zero server required). Or enter your self-hosted Private Search Engine URL (HTTPS recommended).</string>
+    <string name="credit_footer">Created by Ayush Anshuman Rout (@whynotayush)\nhttps://github.com/whynotayush/PrivateSearchEngine</string>
     <string name="dialog_direct_mode">Open server directly (same-origin, zero CORS setup needed)</string>
     <string name="dialog_index_url_title">Index Shared URL?</string>
     <string name="dialog_index_url_msg">Add this public page to your on-device search index or search for it?</string>

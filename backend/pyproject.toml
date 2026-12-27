@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "private-search-engine"
-version = "1.0.0"
+version = "1.1.0"
 description = "Privacy-first independent web crawler, indexer, BM25 + semantic hybrid search engine"
+authors = [{ name = "Ayush Anshuman Rout" }]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
@@ -20,6 +21,12 @@ dependencies = [
     "numpy>=2.0.0",
     "python-multipart>=0.0.31",
 ]
+
+[project.urls]
+Homepage = "https://github.com/whynotayush/PrivateSearchEngine"
+Repository = "https://github.com/whynotayush/PrivateSearchEngine"
+Issues = "https://github.com/whynotayush/PrivateSearchEngine/issues"
+Author = "https://github.com/whynotayush"
 
 [project.optional-dependencies]
 documents = [

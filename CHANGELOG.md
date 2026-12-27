@@ -2,6 +2,17 @@
 
 All notable changes to Private Search Engine are documented in this file.
 
+## [1.1.0] - 2026-12-27
+
+### Added
+- **Universal Attribution & Citation Metadata**: Added creator credit (**Ayush Anshuman Rout**, [@whynotayush](https://github.com/whynotayush)) across [CITATION.cff](CITATION.cff), `backend/pyproject.toml`, FastAPI OpenAPI metadata & `/api/v1/health`, `frontend/package.json`, `Footer.tsx`, `ShortcutsModal.tsx`, `extension/manifest.json` + popup/options UI, `src-tauri/Cargo.toml` + `tauri.conf.json`, `android/` Mode dialog, `deploy/helm/Chart.yaml`, `README.md`, `CONTRIBUTING.md`, and `SECURITY.md`. (`LICENSE-MIT` and `LICENSE-APACHE` left unchanged.)
+- **Keyboard Shortcuts & Copy Link (`frontend/`)**: Added `ShortcutsModal.tsx` (`?` shortcut), `Footer.tsx`, and 1-click `Copy link` button on `ResultCard.tsx`, plus E2E checks in `frontend/e2e/run_e2e.mjs`.
+- **Desktop Diagnostics & macOS Intel CI (`src-tauri/`, `.github/workflows/desktop.yml`)**: Appended sidecar stderr to `<app_data_dir>/sidecar.log` instead of discarding it, added bundle publisher/copyright/homepage/longDescription metadata, and switched macOS CI target from capacity-constrained `macos-latest` (arm64) to active `macos-15-intel` (with optional `macos-15` arm64 dispatch input).
+
+### Fixed
+- **Android Real FTS5/FTS4 Retrieval & Responsible Crawling (`LocalSearchEngine.kt`)**: Wired sanitized quoted `documents_fts MATCH ?` queries (with safe fallback) into `loadCandidateRows()`, reported real `SELECT COUNT(*) FROM documents_fts` in `statsJson()`, added `robots.txt` checking and SSRF-validated redirect-hop following (max 3 hops) in `fetchAndIndexPublicUrl()`, and updated `android/README.md` to document dual-mode architecture.
+- **Documentation Sync (`README.md`)**: Updated `quality_lab.py` metrics (`clustering purity = 1.0`, `pair_f1 = 1.0`, `collapsed_count = 2.0`, `41.77 docs/s`) and replaced stale Android/Desktop notes with the `v1.1.0` multi-platform download table.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added

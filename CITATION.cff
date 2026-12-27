@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use Private Search Engine in research or software, please cite it using this metadata."
+title: "Private Search Engine"
+type: software
+version: "1.1.0"
+date-released: "2026-12-27"
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/whynotayush/PrivateSearchEngine"
+url: "https://github.com/whynotayush"
+authors:
+  - name: "Ayush Anshuman Rout"
+    alias: "whynotayush"
+    website: "https://github.com/whynotayush"
+keywords:
+  - search-engine
+  - privacy
+  - information-retrieval
+  - bm25
+  - hybrid-search
+  - sqlite-fts5
+  - pgvector

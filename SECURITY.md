@@ -1,6 +1,8 @@
 # Security Policy
 
-## Security Model Overview (v1.0.0)
+## Security Model Overview (v1.1.0)
+
+Maintained by **Ayush Anshuman Rout** ([@whynotayush](https://github.com/whynotayush)).
 
 Private Search Engine is designed as a local-first, privacy-respecting search platform with defense-in-depth protections across crawling, ingestion, API access, distributed infrastructure, and browser rendering:
 

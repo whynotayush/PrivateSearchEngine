@@ -53,7 +53,8 @@ async function seedTestDocument() {
 async function run() {
   const health = await waitForBackend(BASE_URL);
   assert.equal(health.database_ok, true, 'Backend database must be healthy');
-  assert.equal(health.version, '1.0.0', `Expected version 1.0.0, got ${health.version}`);
+  assert.equal(health.version, '1.1.0', `Expected version 1.1.0, got ${health.version}`);
+  assert.match(health.author || '', /Ayush Anshuman Rout/i, 'Health response must credit author');
 
   const docId = await seedTestDocument();
   const browser = await chromium.launch({ headless: true });
@@ -71,9 +72,10 @@ async function run() {
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
   try {
-    // 1. Load home page and verify real backend status + PNG icons
+    // 1. Load home page, verify Starter Pack onboarding & footer attribution
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
     await page.waitForSelector('input[aria-label="Search query"]');
+    await page.getByText(/Ayush Anshuman Rout/i).waitFor({ state: 'visible', timeout: 5000 });
     const icon192 = await fetch(`${BASE_URL}/icon-192.png`);
     assert.equal(icon192.status, 200, 'Expected /icon-192.png to be served');
     assert.match(icon192.headers.get('content-type') || '', /image\/png/i);
@@ -145,6 +147,11 @@ async function run() {
     await page.getByRole('button', { name: /crawl & index/i }).click();
     await page.waitForSelector('text=Crawler & Index Operations', { timeout: 5000 });
     await page.getByLabel('Close operations drawer').click();
+
+    // 7b. Verify Keyboard Shortcuts & About modal opens via footer button
+    await page.getByRole('button', { name: /Shortcuts/i }).click();
+    await page.waitForSelector('text=Keyboard Shortcuts & About', { timeout: 5000 });
+    await page.getByLabel('Close shortcuts').click();
 
     // 8. Verify mobile 390x844 viewport has no horizontal overflow
     await page.setViewportSize({ width: 390, height: 844 });

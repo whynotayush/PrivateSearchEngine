@@ -448,9 +448,17 @@ class MainActivity : Activity() {
             isChecked = isDirectMode()
         }
 
+        val credit = TextView(this).apply {
+            text = getString(R.string.credit_footer)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.GRAY)
+            setPadding(0, dp(12), 0, 0)
+        }
+
         container.addView(help)
         container.addView(input)
         container.addView(directCheck)
+        container.addView(credit)
 
         AlertDialog.Builder(this)
             .setTitle(R.string.dialog_server_title)

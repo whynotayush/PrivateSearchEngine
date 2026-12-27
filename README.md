@@ -35,6 +35,7 @@ It does **not** depend on Google, Bing, SerpAPI, Tavily, or any external search 
 - [v0.7.0 Audit & Master Plan](docs/10-v07-audit-and-master-plan.md)
 - [v0.7.0 Operations, Federation, Observability, Helm & Mobile/Desktop Clients](docs/11-v07-operations-and-features.md)
 - [v1.0.0 Multi-Platform Architecture & Releases](docs/12-v10-multiplatform-architecture.md)
+- [v1.1.0 No-Compromise Audit, Attribution & Upgrades](docs/13-v11-audit-and-upgrades.md)
 - [Contributing Guidelines](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ---
@@ -103,12 +104,12 @@ Latest IR quality evaluation (`benchmarks/ir_eval.py`, 24 docs / 12 graded qrels
 - **Hybrid RRF + Reranked + Domain Cap (`max_per_domain=2`)**: `MRR = 1.0000`, `MAP = 0.7326`, `P@3 = 0.4444`, `R@5 = 0.7222`, `NDCG@5 = 0.9090`, `NDCG@10 = 0.9118`
 
 Latest Quality Lab regression gate (`benchmarks/quality_lab.py --check-regression`, 48 docs / 12 train / 18 held-out queries incl. `ko` & `zh`):
-- **Indexing throughput**: `54.02 docs/s`
+- **Indexing throughput**: `41.77 docs/s`
 - **Held-out BM25F**: `MRR = 0.9722`, `NDCG@10 = 0.9763`
 - **Held-out BM25F + Anchor & Multilingual Profiles**: `NDCG@10 = 0.9768`
 - **Held-out Hybrid RRF**: `MAP = 0.9491`, `NDCG@10 = 0.9756`
 - **Held-out Hybrid PRF Expanded**: `MRR = 0.9722`
-- **Clustering evaluation**: `purity = 1.0`, `pair_f1 = 0.0`, `collapsed_count = 0.0`
+- **Clustering evaluation**: `purity = 1.0`, `pair_f1 = 1.0`, `collapsed_count = 2.0`
 
 Generate reproducible extension archives (`.zip` / `.xpi`), validate Android & Tauri configs, and build CycloneDX 1.5 SBOM:
 ```bash
@@ -121,10 +122,27 @@ python3 scripts/generate_sbom.py
 
 ## Multi-Platform Clients & Deployment
 
-- **Android APK (`android/`)**: Clean-room, zero-tracker Kotlin WebView app bundling the UI offline with self-hosted server switcher, `allowBackup="false"`, and strict `network_security_config.xml`. Prebuilt `.apk` attached to [GitHub Releases](https://github.com/whynotayush/PrivateSearchEngine/releases).
-- **Desktop (`src-tauri/`)**: Minimal Tauri v2 desktop wrapper with strict CSP and least-privilege capabilities.
-- **Browser Extension (`extension/`)**: Clean-room MV3 companion for Firefox 121+ & Chromium (`Alt+Shift+P` shortcut, Private POST mode, vertical selector, optional host permissions).
+Download verified prebuilt binaries from [GitHub Releases](https://github.com/whynotayush/PrivateSearchEngine/releases):
+
+| Platform | Artifact | Runtime |
+|---|---|---|
+| **Android** (API 26–35) | `PrivateSearchEngine-1.1.0-android.apk` | Dual-mode: built-in SQLite `FTS5` search engine (`MATCH` + SSRF-guarded redirects + `robots.txt`) behind `127.0.0.1:0` loopback server, or remote server switcher |
+| **Windows** (x64) | `.exe` (NSIS) & `.msi` | Self-contained Tauri v2 + bundled PyInstaller `pse-backend.exe` sidecar (zero Python/Docker install) |
+| **Linux** (x64) | `.AppImage` & `.deb` | Self-contained Tauri v2 + bundled PyInstaller `pse-backend` sidecar |
+| **macOS** (Intel x86_64) | `.dmg` | Self-contained Tauri v2 + bundled PyInstaller `pse-backend` sidecar (`macos-15-intel` CI build; optional `macos-15` arm64 dispatch) |
+| **Chromium / Firefox** | `.zip` / `.xpi` | Clean-room MV3 companion extension (`v1.1.0`, omnibox `pse`, `Alt+Shift+P`, private POST toggle) |
+
 - **Kubernetes & Observability (`deploy/`)**: Non-root read-only Helm chart (`deploy/helm/private-search-engine/`) plus Grafana dashboard, Prometheus alerts, and `ServiceMonitor` (`deploy/observability/`). See [docs/11-v07-operations-and-features.md](docs/11-v07-operations-and-features.md).
+
+---
+
+## Author & Credits
+
+**Private Search Engine** is designed, engineered, and maintained by **Ayush Anshuman Rout** ([@whynotayush](https://github.com/whynotayush)).
+
+- GitHub: [https://github.com/whynotayush](https://github.com/whynotayush)
+- Repository: [https://github.com/whynotayush/PrivateSearchEngine](https://github.com/whynotayush/PrivateSearchEngine)
+- Citation metadata: [CITATION.cff](CITATION.cff)
 
 ---
 

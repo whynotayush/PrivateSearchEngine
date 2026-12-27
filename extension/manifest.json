@@ -1,7 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Private Search Engine Companion",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "author": "Ayush Anshuman Rout (@whynotayush)",
+  "homepage_url": "https://github.com/whynotayush/PrivateSearchEngine",
   "description": "Search your self-hosted Private Search Engine instance directly from Firefox or Chromium (popup, omnibox 'pse', private POST search, and context menus) with zero third-party tracking.",
   "icons": {
     "16": "icons/icon-16.png",

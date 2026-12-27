@@ -1,4 +1,6 @@
-# Private Search Engine Companion Extension (v1.0.0)
+# Private Search Engine Companion Extension (v1.1.0)
+
+Created by **Ayush Anshuman Rout** ([@whynotayush](https://github.com/whynotayush)).
 
 Clean-room cross-browser **Manifest V3** extension supporting **Firefox 121+** and **Chromium 121+**.
 

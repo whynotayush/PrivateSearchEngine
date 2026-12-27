@@ -81,6 +81,18 @@ def create_app(
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
+        description=(
+            "Independent, privacy-first web crawling, BM25F + PageRank, and optional local "
+            "semantic hybrid search platform. Created by Ayush Anshuman Rout (@whynotayush)."
+        ),
+        contact={
+            "name": "Ayush Anshuman Rout (@whynotayush)",
+            "url": "https://github.com/whynotayush",
+        },
+        license_info={
+            "name": "MIT OR Apache-2.0",
+            "url": "https://github.com/whynotayush/PrivateSearchEngine",
+        },
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",

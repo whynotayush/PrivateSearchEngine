@@ -12,6 +12,8 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     app_name: str
     version: str
+    author: str = "Ayush Anshuman Rout (@whynotayush)"
+    repository: str = "https://github.com/whynotayush/PrivateSearchEngine"
     deployment_mode: str = "local"
     queue_backend: str = "sqlite"
     database_dialect: str = "sqlite"

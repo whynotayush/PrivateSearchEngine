@@ -2,6 +2,11 @@ name: Desktop Build (Tauri v2)
 
 on:
   workflow_dispatch:
+    inputs:
+      include_macos_arm64:
+        description: "Also attempt macos-15 (Apple Silicon arm64) runner"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -19,8 +24,8 @@ jobs:
             platform: linux
           - os: windows-latest
             platform: windows
-          - os: macos-latest
-            platform: macos
+          - os: macos-15-intel
+            platform: macos-intel
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:

@@ -21,6 +21,7 @@ import { CodeResultCard } from './components/CodeResultCard';
 import { CorpusModal } from './components/CorpusModal';
 import { DocumentModal } from './components/DocumentModal';
 import { FiltersBar } from './components/FiltersBar';
+import { Footer } from './components/Footer';
 import { ImageResultGrid } from './components/ImageResultGrid';
 import { InstantAnswerCard } from './components/InstantAnswerCard';
 import { KnowledgeCard } from './components/KnowledgeCard';
@@ -31,6 +32,7 @@ import { ResultCard } from './components/ResultCard';
 import { SearchBar } from './components/SearchBar';
 import { SearchSkeleton } from './components/SearchSkeleton';
 import { SettingsModal } from './components/SettingsModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { useLocalHistory } from './hooks/useLocalHistory';
 import { useTheme } from './hooks/useTheme';
@@ -183,6 +185,7 @@ export function App() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [operatorsOpen, setOperatorsOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [corpusOpen, setCorpusOpen] = useState(false);
@@ -659,6 +662,11 @@ export function App() {
       ) {
         return;
       }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
       const list = searchResponse?.results ?? [];
       if (list.length === 0) return;
       if (e.key === 'j') {
@@ -706,7 +714,7 @@ export function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--fg)]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[var(--accent)] focus:px-3 focus:py-2 focus:text-xs focus:text-[var(--accent-fg)]"
@@ -889,7 +897,7 @@ export function App() {
         )}
       </header>
 
-      <main id="main-content" className="mx-auto max-w-5xl px-4 py-8">
+      <main id="main-content" className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">
         {swUpdateAvailable && (
           <div
             role="status"
@@ -1571,6 +1579,10 @@ export function App() {
         onOpenAdmin={() => setAdminOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
+
+      <Footer version={health?.version ?? '1.1.0'} onOpenShortcuts={() => setShortcutsOpen(true)} />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <WorkspaceModal
         open={workspaceOpen}

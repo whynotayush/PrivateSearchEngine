@@ -49,6 +49,8 @@ def health_check(
         status="ok" if db_ok else "degraded",
         app_name=container.settings.app_name,
         version=container.settings.app_version,
+        author=container.settings.author_name,
+        repository=container.settings.repository_url,
         deployment_mode=container.settings.deployment_mode,
         queue_backend=container.settings.queue_backend,
         database_dialect=detect_db_dialect(container.settings.database_url),
