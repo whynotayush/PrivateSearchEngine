@@ -3,7 +3,10 @@
  * Requires Playwright installed in NODE_PATH (executed by CI e2e-browser job).
  */
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
 
 const BASE_URL = process.env.PSE_E2E_BASE_URL || 'http://127.0.0.1:4173';
 const ADMIN_TOKEN = process.env.PSE_E2E_ADMIN_TOKEN || '';
