@@ -768,6 +768,9 @@ export function App() {
                 const next = !privateMode;
                 setPrivateMode(next);
                 setFederated(false);
+                if (typeof window !== 'undefined') {
+                  window.history.replaceState({}, '', window.location.pathname);
+                }
                 if (!next) {
                   setQuery('');
                   setSubmittedQuery('');
