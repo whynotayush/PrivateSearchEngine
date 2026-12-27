@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
 
 /**
  * Loopback-only HTTP/1.1 server bound to 127.0.0.1:<ephemeral-port> serving the
- * compiled React SPA from assets/web/ and routing /api/v1/* directly to LocalSearchEngine.
+ * compiled React SPA from assets/web/ and routing /api/v1/ requests directly to LocalSearchEngine.
  * Validates Host & Origin headers to prevent cross-origin CSRF from other apps/tabs.
  */
 class LocalLoopbackServer(

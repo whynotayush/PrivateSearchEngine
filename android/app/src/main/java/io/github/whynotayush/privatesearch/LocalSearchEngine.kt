@@ -1130,10 +1130,18 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             .put("detail", detail)
     }
 
-    private fun evalExpr(input: String): Double {
-        var pos = 0
-        val s = input.replace(" ", "")
-        fun parseExpr(): Double {
+    private fun evalExpr(input: String): Double = ExprParser(input.replace(" ", "")).parse()
+
+    private class ExprParser(private val s: String) {
+        private var pos = 0
+
+        fun parse(): Double {
+            val res = parseExpr()
+            if (pos != s.length) throw IllegalArgumentException("Trailing tokens")
+            return res
+        }
+
+        private fun parseExpr(): Double {
             var x = parseTerm()
             while (pos < s.length) {
                 when (s[pos]) {
@@ -1144,7 +1152,8 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             }
             return x
         }
-        fun parseTerm(): Double {
+
+        private fun parseTerm(): Double {
             var x = parsePower()
             while (pos < s.length) {
                 when (s[pos]) {
@@ -1155,7 +1164,8 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             }
             return x
         }
-        fun parsePower(): Double {
+
+        private fun parsePower(): Double {
             val base = parseFactor()
             if (pos < s.length && s[pos] == '^') {
                 pos += 1
@@ -1163,7 +1173,8 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             }
             return base
         }
-        fun parseFactor(): Double {
+
+        private fun parseFactor(): Double {
             if (pos < s.length && s[pos] == '-') {
                 pos += 1
                 return -parseFactor()
@@ -1179,9 +1190,6 @@ class LocalSearchEngine(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             if (start == pos) throw IllegalArgumentException("Bad expression")
             return s.substring(start, pos).toDouble()
         }
-        val res = parseExpr()
-        if (pos != s.length) throw IllegalArgumentException("Trailing tokens")
-        return res
     }
 
     private fun formatNum(value: Double): String {
