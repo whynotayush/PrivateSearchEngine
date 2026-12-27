@@ -1,0 +1,9 @@
+Private Search Engine {{ .Chart.AppVersion }} has been deployed.
+
+Before running `helm upgrade --install`, ensure Secret `{{ .Values.existingSecret }}` exists with:
+  - PSE_DATABASE_URL (PostgreSQL + pgvector)
+  - PSE_REDIS_URL (Redis with requirepass)
+  - PSE_ADMIN_API_KEY (strong random token)
+
+Privacy defaults remain enabled (store_search_history=false, offline_cache_enabled=false,
+allow_external_image_previews=false, federation_enabled=false, otel_enabled=false).

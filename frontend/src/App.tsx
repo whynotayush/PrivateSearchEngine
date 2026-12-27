@@ -16,10 +16,14 @@ import {
 } from 'lucide-react';
 import { AdminDrawer } from './components/AdminDrawer';
 import { AdvancedSearchModal } from './components/AdvancedSearchModal';
+import { CodeResultCard } from './components/CodeResultCard';
 import { CorpusModal } from './components/CorpusModal';
 import { DocumentModal } from './components/DocumentModal';
 import { FiltersBar } from './components/FiltersBar';
+import { ImageResultGrid } from './components/ImageResultGrid';
 import { InstantAnswerCard } from './components/InstantAnswerCard';
+import { KnowledgeCard } from './components/KnowledgeCard';
+import { QueryRefinementBar } from './components/QueryRefinementBar';
 import { ResultCard } from './components/ResultCard';
 import { SearchBar } from './components/SearchBar';
 import { SettingsModal } from './components/SettingsModal';
@@ -31,6 +35,7 @@ import {
   buildExportUrl,
   createBookmark,
   deleteDocument,
+  downloadSearchExportPost,
   fetchDocumentDetail,
   fetchHealth,
   fetchSettings,
@@ -55,6 +60,8 @@ const VERTICAL_TABS: Array<{ id: SearchVertical; label: string }> = [
   { id: 'documents', label: 'Documents' },
   { id: 'bookmarks', label: 'Bookmarks' },
   { id: 'docs', label: 'Tech Docs' },
+  { id: 'code', label: 'Code' },
+  { id: 'images', label: 'Images' },
 ];
 
 const PAGE_SIZE_OPTIONS = [5, 10, 20, 50];
@@ -101,7 +108,9 @@ function readInitialUrlState() {
     vertRaw === 'news' ||
     vertRaw === 'documents' ||
     vertRaw === 'bookmarks' ||
-    vertRaw === 'docs'
+    vertRaw === 'docs' ||
+    vertRaw === 'code' ||
+    vertRaw === 'images'
       ? vertRaw
       : 'all';
   const rawCol = Number(params.get('collection'));
@@ -151,6 +160,7 @@ export function App() {
   const [vertical, setVertical] = useState<SearchVertical>(initialUrl.vertical);
   const [collectionId, setCollectionId] = useState<number | undefined>(initialUrl.collectionId);
   const [privateMode, setPrivateMode] = useState(false);
+  const [federated, setFederated] = useState(false);
   const [pageSize, setPageSize] = useState<number>(initialUrl.pageSize);
   const [domain, setDomain] = useState(initialUrl.domain);
   const [language, setLanguage] = useState(initialUrl.language);
@@ -189,9 +199,16 @@ export function App() {
   const searchAbortRef = useRef<AbortController | null>(null);
   const docRequestIdRef = useRef(0);
   const waitingWorkerRef = useRef<ServiceWorker | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const urlModeOverrideRef = useRef(initialUrl.hasModeOverride);
   const urlSizeOverrideRef = useRef(initialUrl.hasSizeOverride);
   const urlSafeOverrideRef = useRef(initialUrl.hasSafeOverride);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
+  }, []);
 
   const syncUrlParams = useCallback(
     (params: {
@@ -257,7 +274,7 @@ export function App() {
 
   const loadSystemMetadata = useCallback(async () => {
     try {
-      const [h, s] = await Promise.all([fetchHealth(), fetchSettings()]);
+      const [h, s] = await Promise.all([fetchHealth(adminToken), fetchSettings(adminToken)]);
       setHealth(h);
       setHealthError(null);
       setAppSettings(s);
@@ -277,7 +294,7 @@ export function App() {
           : 'Unable to reach search backend.',
       );
     }
-  }, []);
+  }, [adminToken]);
 
   useEffect(() => {
     let active = true;
@@ -320,6 +337,7 @@ export function App() {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('pse-sw-update', onSwUpdate);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
@@ -339,6 +357,7 @@ export function App() {
         safeSearch?: SafeSearchMode;
         pageSize?: number;
         maxPerDomain?: number;
+        federated?: boolean;
       },
       options?: { scrollToTop?: boolean },
     ) => {
@@ -363,6 +382,7 @@ export function App() {
       const activeSafe = overrideFilters?.safeSearch ?? safeSearch;
       const activePageSize = overrideFilters?.pageSize ?? pageSize;
       const activeMpd = overrideFilters?.maxPerDomain ?? maxPerDomain;
+      const activeFed = overrideFilters?.federated ?? federated;
 
       setSubmittedQuery(trimmed);
       setPage(targetPage);
@@ -402,6 +422,9 @@ export function App() {
             sort: activeSort,
             safe_search: activeSafe,
             max_per_domain: activeMpd > 0 ? activeMpd : undefined,
+            cluster_duplicates: appSettings?.clustering_enabled ?? true,
+            enable_prf: appSettings?.prf_enabled ?? false,
+            federated: !privateMode && activeFed,
             explain: true,
             private_mode: privateMode,
           },
@@ -410,9 +433,7 @@ export function App() {
         );
         if (!controller.signal.aborted) {
           setSearchResponse(res);
-          if (!privateMode) {
-            addEntry(trimmed, res.effective_mode);
-          }
+          if (!privateMode) addEntry(trimmed, res.effective_mode);
           if (options?.scrollToTop && typeof window !== 'undefined' && window.scrollTo) {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }
@@ -438,6 +459,7 @@ export function App() {
       vertical,
       collectionId,
       privateMode,
+      federated,
       adminToken,
       domain,
       language,
@@ -447,6 +469,7 @@ export function App() {
       safeSearch,
       pageSize,
       maxPerDomain,
+      appSettings,
       addEntry,
       syncUrlParams,
     ],
@@ -498,9 +521,7 @@ export function App() {
         }
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
       controller.abort();
@@ -542,18 +563,14 @@ export function App() {
     setDocError(null);
     setDocLoading(true);
     try {
-      const detail = await fetchDocumentDetail(documentId);
-      if (docRequestIdRef.current === reqId) {
-        setInspectedDoc(detail);
-      }
+      const detail = await fetchDocumentDetail(documentId, undefined, adminToken);
+      if (docRequestIdRef.current === reqId) setInspectedDoc(detail);
     } catch (err) {
       if (docRequestIdRef.current === reqId) {
         setDocError(err instanceof ApiError ? err.message : 'Unable to load document.');
       }
     } finally {
-      if (docRequestIdRef.current === reqId) {
-        setDocLoading(false);
-      }
+      if (docRequestIdRef.current === reqId) setDocLoading(false);
     }
   };
 
@@ -562,13 +579,9 @@ export function App() {
     setError(null);
     try {
       await deleteDocument(documentId, adminToken);
-      if (inspectedDoc?.id === documentId) {
-        setInspectedDoc(null);
-      }
+      if (inspectedDoc?.id === documentId) setInspectedDoc(null);
       await loadSystemMetadata();
-      if (submittedQuery) {
-        await executeSearch(submittedQuery, page);
-      }
+      if (submittedQuery) await executeSearch(submittedQuery, page);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to delete document.');
     }
@@ -577,17 +590,36 @@ export function App() {
   const handleBookmarkResult = async (item: SearchResultItem) => {
     try {
       await createBookmark(
-        {
-          document_id: item.document_id,
-          url: item.url,
-          title: item.title,
-        },
+        { document_id: item.document_id, url: item.url, title: item.title },
         adminToken,
       );
-      setToast(`Saved bookmark: ${item.title}`);
-      window.setTimeout(() => setToast(null), 3000);
+      showToast(`Saved bookmark: ${item.title}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save bookmark.');
+    }
+  };
+
+  const handleExport = (format: 'json' | 'csv') => {
+    const payload = {
+      q: submittedQuery,
+      format,
+      mode,
+      vertical,
+      collection_id: collectionId,
+      domain: domain.trim() || undefined,
+      language: language.trim() || undefined,
+      date_from: dateFrom || undefined,
+      date_to: dateTo || undefined,
+      sort,
+      safe_search: safeSearch,
+      max_per_domain: maxPerDomain > 0 ? maxPerDomain : undefined,
+    };
+    if (privateMode || adminToken.trim()) {
+      void downloadSearchExportPost(payload, adminToken).catch((err) =>
+        setError(err instanceof Error ? err.message : 'Export failed.'),
+      );
+    } else {
+      window.location.assign(buildExportUrl(payload));
     }
   };
 
@@ -635,9 +667,7 @@ export function App() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     settingsOpen,
     adminOpen,
@@ -650,6 +680,15 @@ export function App() {
     searchResponse,
     focusedResultIdx,
   ]);
+
+  const handleVerticalKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' ? 1 : -1;
+    const next = VERTICAL_TABS[(idx + delta + VERTICAL_TABS.length) % VERTICAL_TABS.length]!;
+    setVertical(next.id);
+    void executeSearch(submittedQuery, 1, { vertical: next.id });
+  };
 
   const hasSearched = submittedQuery.length > 0;
   const canDelete = adminToken.trim().length > 0;
@@ -725,8 +764,10 @@ export function App() {
               type="button"
               aria-pressed={privateMode}
               onClick={() => {
+                searchAbortRef.current?.abort();
                 const next = !privateMode;
                 setPrivateMode(next);
+                setFederated(false);
                 if (!next) {
                   setQuery('');
                   setSubmittedQuery('');
@@ -734,11 +775,10 @@ export function App() {
                   if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
                     navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_SEARCH_CACHE' });
                   }
-                  setToast('Exited private mode — session state cleared.');
+                  showToast('Exited private mode — session state cleared.');
                 } else {
-                  setToast('Private mode active — POST search, no history, no cache.');
+                  showToast('Private mode active — POST search, no history, no cache.');
                 }
-                window.setTimeout(() => setToast(null), 3000);
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                 privateMode
@@ -818,6 +858,8 @@ export function App() {
               onQueryChange={setQuery}
               onSubmit={(qOverride) => void executeSearch(qOverride ?? query, 1)}
               recentHistory={localHistory}
+              privateMode={privateMode}
+              adminToken={adminToken}
               compact
             />
           </div>
@@ -905,6 +947,8 @@ export function App() {
                 onQueryChange={setQuery}
                 onSubmit={(qOverride) => void executeSearch(qOverride ?? query, 1)}
                 recentHistory={localHistory}
+                privateMode={privateMode}
+                adminToken={adminToken}
                 autoFocus
               />
             </div>
@@ -917,11 +961,13 @@ export function App() {
                 { label: '-site:', insert: '-site:' },
                 { label: 'intitle:', insert: 'intitle:' },
                 { label: 'inurl:', insert: 'inurl:' },
+                { label: 'prog:', insert: 'prog:python' },
+                { label: 'symbol:', insert: 'symbol:' },
                 { label: 'lang:', insert: 'lang:en' },
-                { label: '-exclude', insert: '-' },
                 { label: '!kw', insert: '!kw' },
                 { label: '!hyb', insert: '!hyb' },
-                { label: '!date', insert: '!date' },
+                { label: '!code', insert: '!code' },
+                { label: '!img', insert: '!img' },
               ].map((op) => (
                 <button
                   key={op.label}
@@ -1012,7 +1058,7 @@ export function App() {
               aria-label="Search verticals"
               className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] pb-2.5"
             >
-              {VERTICAL_TABS.map((vt) => {
+              {VERTICAL_TABS.map((vt, idx) => {
                 const active = vertical === vt.id;
                 return (
                   <button
@@ -1024,6 +1070,7 @@ export function App() {
                       setVertical(vt.id);
                       void executeSearch(submittedQuery, 1, { vertical: vt.id });
                     }}
+                    onKeyDown={(e) => handleVerticalKeyDown(e, idx)}
                     className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -1034,6 +1081,24 @@ export function App() {
                   </button>
                 );
               })}
+              {health?.federation_enabled && !privateMode && (
+                <button
+                  type="button"
+                  aria-pressed={federated}
+                  onClick={() => {
+                    const nextFed = !federated;
+                    setFederated(nextFed);
+                    void executeSearch(submittedQuery, 1, { federated: nextFed });
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                    federated
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'border-[var(--border)] text-[var(--fg-muted)]'
+                  }`}
+                >
+                  Federated
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setAdvancedOpen(true)}
@@ -1093,50 +1158,32 @@ export function App() {
                     ` (requested ${searchResponse.requested_mode})`}
                   {(searchResponse.collapsed_count ?? 0) > 0 &&
                     ` · ${searchResponse.collapsed_count} collapsed by domain cap`}
+                  {(searchResponse.clustered_count ?? 0) > 0 &&
+                    ` · ${searchResponse.clustered_count} clustered`}
+                  {searchResponse.federated_used &&
+                    ` · federated ${searchResponse.federated_peers_queried ?? 0} peer(s)`}
                 </span>
               ) : null}
 
               <div className="flex flex-wrap items-center gap-2">
                 {searchResponse && searchResponse.results.length > 0 && (
                   <>
-                    <a
-                      href={buildExportUrl({
-                        q: submittedQuery,
-                        format: 'json',
-                        mode,
-                        domain: domain.trim() || undefined,
-                        language: language.trim() || undefined,
-                        date_from: dateFrom || undefined,
-                        date_to: dateTo || undefined,
-                        sort,
-                        safe_search: safeSearch,
-                        max_per_domain: maxPerDomain > 0 ? maxPerDomain : undefined,
-                      })}
-                      download="search-results.json"
+                    <button
+                      type="button"
+                      onClick={() => handleExport('json')}
                       className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] hover:bg-[var(--surface-muted)]"
                     >
                       <Download className="h-3 w-3" aria-hidden="true" />
                       JSON
-                    </a>
-                    <a
-                      href={buildExportUrl({
-                        q: submittedQuery,
-                        format: 'csv',
-                        mode,
-                        domain: domain.trim() || undefined,
-                        language: language.trim() || undefined,
-                        date_from: dateFrom || undefined,
-                        date_to: dateTo || undefined,
-                        sort,
-                        safe_search: safeSearch,
-                        max_per_domain: maxPerDomain > 0 ? maxPerDomain : undefined,
-                      })}
-                      download="search-results.csv"
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExport('csv')}
                       className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] hover:bg-[var(--surface-muted)]"
                     >
                       <Download className="h-3 w-3" aria-hidden="true" />
                       CSV
-                    </a>
+                    </button>
                   </>
                 )}
                 <label className="flex items-center gap-1.5">
@@ -1236,6 +1283,13 @@ export function App() {
               <InstantAnswerCard answer={searchResponse.instant_answer} />
             )}
 
+            {!loading && searchResponse?.knowledge_card && !error && (
+              <KnowledgeCard
+                entity={searchResponse.knowledge_card}
+                onInspectDocument={(docId) => void handleInspectDocument(docId)}
+              />
+            )}
+
             {error && (
               <div
                 role="alert"
@@ -1276,44 +1330,54 @@ export function App() {
                 </div>
               )}
 
-            <div className="space-y-4">
-              {searchResponse?.results.map((item, idx) => (
-                <ResultCard
-                  key={item.document_id}
-                  result={item}
-                  focused={idx === focusedResultIdx}
-                  canDelete={canDelete}
-                  onBookmark={(r) => void handleBookmarkResult(r)}
-                  onDeleteDocument={(docId) => void handleDeleteDocument(docId)}
-                  onInspectDocument={(docId) => void handleInspectDocument(docId)}
-                />
-              ))}
-            </div>
+            {vertical === 'images' && searchResponse && searchResponse.results.length > 0 ? (
+              <ImageResultGrid
+                results={searchResponse.results}
+                allowExternalPreviews={Boolean(appSettings?.allow_external_image_previews)}
+                onInspectDocument={(docId) => void handleInspectDocument(docId)}
+              />
+            ) : vertical === 'code' && searchResponse && searchResponse.results.length > 0 ? (
+              <div className="space-y-4">
+                {searchResponse.results.map((item) => (
+                  <CodeResultCard
+                    key={item.document_id}
+                    result={item}
+                    onInspectDocument={(docId) => void handleInspectDocument(docId)}
+                    onSelectSymbol={(sym) => {
+                      const nextQ = `${submittedQuery} symbol:${sym}`.trim();
+                      setQuery(nextQ);
+                      void executeSearch(nextQ, 1);
+                    }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {searchResponse?.results.map((item, idx) => (
+                  <ResultCard
+                    key={item.document_id}
+                    result={item}
+                    focused={idx === focusedResultIdx}
+                    canDelete={canDelete}
+                    onBookmark={(r) => void handleBookmarkResult(r)}
+                    onDeleteDocument={(docId) => void handleDeleteDocument(docId)}
+                    onInspectDocument={(docId) => void handleInspectDocument(docId)}
+                  />
+                ))}
+              </div>
+            )}
 
-            {!loading &&
-              searchResponse?.related_queries &&
-              searchResponse.related_queries.length > 0 && (
-                <section
-                  aria-label="Related searches"
-                  className="flex flex-wrap items-center gap-2 pt-2 text-xs text-[var(--fg-muted)]"
-                >
-                  <span className="font-medium">Related:</span>
-                  {searchResponse.related_queries.map((term) => (
-                    <button
-                      key={term}
-                      type="button"
-                      onClick={() => {
-                        const nextQ = `${submittedQuery} ${term}`.trim();
-                        setQuery(nextQ);
-                        void executeSearch(nextQ, 1);
-                      }}
-                      className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[var(--fg)] hover:border-[var(--accent)]"
-                    >
-                      + {term}
-                    </button>
-                  ))}
-                </section>
-              )}
+            {!loading && searchResponse && (
+              <QueryRefinementBar
+                relatedQueries={searchResponse.related_queries ?? []}
+                prfTerms={searchResponse.prf_terms ?? []}
+                onAppendTerm={(term) => {
+                  const nextQ = `${submittedQuery} ${term}`.trim();
+                  setQuery(nextQ);
+                  void executeSearch(nextQ, 1);
+                }}
+              />
+            )}
 
             {searchResponse && searchResponse.total_pages > 1 && (
               <nav
@@ -1415,6 +1479,7 @@ export function App() {
         <CorpusModal
           open={corpusOpen}
           onClose={() => setCorpusOpen(false)}
+          adminToken={adminToken}
           onRunQuery={(qToRun) => {
             setQuery(qToRun);
             void executeSearch(qToRun, 1);

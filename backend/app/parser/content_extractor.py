@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from bs4.element import NavigableString, Tag
 
-from app.parser.text_cleaner import clean_inline, clean_text
+from app.parser.text_cleaner import clean_code_block, clean_inline, clean_text
 
 _NOISE_TAGS = frozenset(
     {
@@ -262,7 +262,7 @@ def extract_content(soup: BeautifulSoup, base_url: str) -> ExtractedContent:
                 continue
             if child.name == "pre":
                 _flush_direct()
-                txt = clean_text(child.get_text("\n"))
+                txt = clean_code_block(child.get_text("\n"))
                 if txt and txt not in seen_prose_blocks:
                     seen_prose_blocks.add(txt)
                     block_texts.append(txt)
@@ -288,7 +288,8 @@ def extract_content(soup: BeautifulSoup, base_url: str) -> ExtractedContent:
         _flush_direct()
 
     _walk_blocks(container)
-    main_text = clean_text("\n\n".join(block_texts))
+    # Preserve single/multi-line code indentation inside extracted blocks
+    main_text = "\n\n".join(block_texts).strip()
     if not main_text:
         main_text = clean_text(container.get_text("\n", strip=True))
 

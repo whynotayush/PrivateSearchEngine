@@ -20,6 +20,8 @@ export function AdvancedSearchModal({ open, onClose, onApplyQuery }: AdvancedSea
   const [afterDate, setAfterDate] = useState('');
   const [beforeDate, setBeforeDate] = useState('');
   const [collection, setCollection] = useState('');
+  const [progLang, setProgLang] = useState('');
+  const [symbol, setSymbol] = useState('');
 
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -71,6 +73,8 @@ export function AdvancedSearchModal({ open, onClose, onApplyQuery }: AdvancedSea
           : `collection:${collection.trim()}`,
       );
     }
+    if (progLang.trim()) parts.push(`prog:${progLang.trim()}`);
+    if (symbol.trim()) parts.push(`symbol:${symbol.trim()}`);
     return parts.join(' ');
   };
 
@@ -219,6 +223,26 @@ export function AdvancedSearchModal({ open, onClose, onApplyQuery }: AdvancedSea
                 className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5"
               />
             </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-medium text-[var(--fg-muted)]">Programming language</span>
+              <input
+                type="text"
+                value={progLang}
+                onChange={(e) => setProgLang(e.target.value)}
+                placeholder="python"
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-medium text-[var(--fg-muted)]">Code symbol</span>
+              <input
+                type="text"
+                value={symbol}
+                onChange={(e) => setSymbol(e.target.value)}
+                placeholder="compute_bm25"
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono"
+              />
+            </label>
             <label className="flex flex-col gap-1 sm:col-span-2">
               <span className="font-medium text-[var(--fg-muted)]">Collection name</span>
               <input
@@ -238,10 +262,13 @@ export function AdvancedSearchModal({ open, onClose, onApplyQuery }: AdvancedSea
               site: · -site: · lang: · intitle: · -intitle: · inurl: · -inurl: · intext: · exact:
             </div>
             <div>
-              filetype: · author: · before:YYYY-MM-DD · after:YYYY-MM-DD · collection: · source: ·
-              type:
+              filetype: · prog: · symbol: · author: · before:YYYY-MM-DD · after:YYYY-MM-DD ·
+              collection: · source: · type:
             </div>
-            <div>Bangs: !kw · !hyb · !sem · !date · !strict · !en/!fr/!hi/!bn/!or/!ja/!ko/!zh</div>
+            <div>
+              Bangs: !kw · !hyb · !sem · !date · !strict · !code · !img · !docs · !news ·
+              !en/!fr/!hi/!bn/!or/!ja/!ko/!zh
+            </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2">

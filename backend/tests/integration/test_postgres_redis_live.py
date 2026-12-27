@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.crawler.queue_backend import PersistentSQLQueue, RedisListQueue
-from app.database.models import CrawlQueueItem, Document, Domain
+from app.database.models import CrawlQueueItem, Document, Domain, FederatedPeer
 from app.database.postgres_schema import generate_postgres_search_ddl
 from app.embeddings.pgvector_store import PgVectorStore
 from app.main import create_app
@@ -111,6 +111,20 @@ def test_live_postgres_pgvector_fts_and_skip_locked_queue(pg_session: Session) -
     q.mark_done(t1)
     assert q.pending_count() == 0
 
+    # Verify v0.7.0 migration 0006 schema (FederatedPeer + structured columns)
+    peer = FederatedPeer(
+        name="ci-peer",
+        base_url="https://ci-peer.example.org",
+        signing_alg="hmac-sha256",
+        secret_env_var="PSE_CI_PEER_SECRET",
+    )
+    pg_session.add(peer)
+    pg_session.flush()
+    assert peer.id is not None
+    assert doc.entities_json == "[]"
+    assert doc.images_json == "[]"
+    assert doc.code_symbols_json == "[]"
+
 
 def test_live_full_app_stack_on_postgres_and_redis(pg_session: Session) -> None:
     if not PG_URL or not REDIS_URL:
@@ -151,12 +165,14 @@ def test_live_redis_queue_and_atomic_lua_rate_limiter() -> None:
     t1 = q.enqueue(url="https://redis.example.org/1", normalized_url="https://redis.example.org/1")
     claimed = q.claim_next(worker_id="ci-redis-worker")
     assert claimed is not None and claimed.task_id == t1
+    assert claimed.attempts == 1
     assert q.processing_count() == 1
-    assert q.requeue_processing() == 1
+    assert q.requeue_processing(max_age_seconds=0) == 1
     claimed2 = q.claim_next(worker_id="ci-redis-worker")
     assert claimed2 is not None and claimed2.task_id == t1
     q.mark_done(t1)
     assert q.processing_count() == 0
+    q.close()
 
     rl = RedisRateLimitStore(redis_url=REDIS_URL, window_seconds=60, key_prefix="pse:ci:rl")
     rl.reset()

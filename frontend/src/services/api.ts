@@ -4,11 +4,14 @@ import type {
   ApplicationSettings,
   AuditLogEntry,
   BackupResponse,
+  BackupRestoreResponse,
   BookmarkItem,
   CollectionItem,
   ContentSourceItem,
   CrawlJob,
   DocumentDetail,
+  FederationPeer,
+  FederationPingResponse,
   HealthResponse,
   HistoryEntry,
   IndexVerifyResponse,
@@ -16,14 +19,65 @@ import type {
   QueueSnapshot,
   ResearchSessionItem,
   SavedSearchItem,
+  SchedulerSnapshot,
   SearchQueryParams,
   SearchResponse,
   StatsResponse,
   SuggestResponse,
+  TelemetrySnapshot,
   WorkerHeartbeat,
 } from '../types/search';
 
-const API_BASE = '/api/v1';
+const SERVER_URL_KEY = 'pse_server_url_v1';
+
+export function validateServerOrigin(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const parsed = new URL(trimmed);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Server URL must start with http:// or https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Embedded credentials are not allowed in server URLs');
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
+export function getServerOrigin(): string {
+  try {
+    const saved = window.localStorage.getItem(SERVER_URL_KEY);
+    if (saved) return validateServerOrigin(saved);
+  } catch {
+    // Fall through to build env / same-origin
+  }
+  const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '';
+  if (envBase.trim()) {
+    try {
+      return validateServerOrigin(envBase);
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function setServerOrigin(rawUrl: string): string {
+  const normalized = validateServerOrigin(rawUrl);
+  try {
+    if (normalized) {
+      window.localStorage.setItem(SERVER_URL_KEY, normalized);
+    } else {
+      window.localStorage.removeItem(SERVER_URL_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  return normalized;
+}
+
+export function getApiBase(): string {
+  return `${getServerOrigin()}/api/v1`;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -47,7 +101,7 @@ async function requestJson<T>(
     headers.set('X-Admin-Token', adminToken.trim());
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
+  const response = await fetch(`${getApiBase()}${path}`, {
     ...rest,
     headers,
   });
@@ -84,12 +138,12 @@ async function requestJson<T>(
   return (await response.json()) as T;
 }
 
-export async function fetchHealth(): Promise<HealthResponse> {
-  return requestJson<HealthResponse>('/health');
+export async function fetchHealth(adminToken?: string): Promise<HealthResponse> {
+  return requestJson<HealthResponse>('/health', { adminToken });
 }
 
-export async function fetchStats(): Promise<StatsResponse> {
-  return requestJson<StatsResponse>('/stats');
+export async function fetchStats(adminToken?: string): Promise<StatsResponse> {
+  return requestJson<StatsResponse>('/stats', { adminToken });
 }
 
 export async function searchDocuments(
@@ -107,6 +161,8 @@ export async function searchDocuments(
         collection_id: params.collection_id,
         source_id: params.source_id,
         file_type: params.file_type,
+        programming_lang: params.programming_lang,
+        symbol: params.symbol,
         page: params.page ?? 1,
         page_size: params.page_size,
         domain: params.domain,
@@ -116,6 +172,9 @@ export async function searchDocuments(
         sort: params.sort,
         safe_search: params.safe_search,
         max_per_domain: params.max_per_domain ?? 0,
+        cluster_duplicates: params.cluster_duplicates ?? true,
+        enable_prf: params.enable_prf ?? false,
+        federated: params.federated ?? false,
         explain: params.explain ?? true,
         private_mode: true,
       }),
@@ -130,6 +189,8 @@ export async function searchDocuments(
   if (params.collection_id) qs.set('collection_id', String(params.collection_id));
   if (params.source_id) qs.set('source_id', String(params.source_id));
   if (params.file_type) qs.set('file_type', params.file_type);
+  if (params.programming_lang) qs.set('programming_lang', params.programming_lang);
+  if (params.symbol) qs.set('symbol', params.symbol);
   if (params.page) qs.set('page', String(params.page));
   if (params.page_size) qs.set('page_size', String(params.page_size));
   if (params.domain) qs.set('domain', params.domain);
@@ -141,6 +202,9 @@ export async function searchDocuments(
   if (params.max_per_domain && params.max_per_domain > 0) {
     qs.set('max_per_domain', String(params.max_per_domain));
   }
+  if (params.cluster_duplicates === false) qs.set('cluster_duplicates', 'false');
+  if (params.enable_prf) qs.set('enable_prf', 'true');
+  if (params.federated) qs.set('federated', 'true');
   if (params.explain !== undefined) qs.set('explain', String(params.explain));
   return requestJson<SearchResponse>(`/search?${qs.toString()}`, { signal, adminToken });
 }
@@ -149,24 +213,30 @@ export async function fetchSuggestions(
   q: string,
   limit = 8,
   signal?: AbortSignal,
+  options?: { privateMode?: boolean; adminToken?: string },
 ): Promise<SuggestResponse> {
   const qs = new URLSearchParams({ q, limit: String(limit) });
-  return requestJson<SuggestResponse>(`/suggest?${qs.toString()}`, { signal });
+  if (options?.privateMode) qs.set('private', 'true');
+  return requestJson<SuggestResponse>(`/suggest?${qs.toString()}`, {
+    signal,
+    adminToken: options?.adminToken,
+  });
 }
 
 export async function fetchDocumentDetail(
   documentId: number,
   signal?: AbortSignal,
+  adminToken?: string,
 ): Promise<DocumentDetail> {
-  return requestJson<DocumentDetail>(`/documents/${documentId}`, { signal });
+  return requestJson<DocumentDetail>(`/documents/${documentId}`, { signal, adminToken });
 }
 
 export async function deleteDocument(documentId: number, adminToken: string): Promise<void> {
   return requestJson<void>(`/documents/${documentId}`, { method: 'DELETE', adminToken });
 }
 
-export async function fetchSettings(): Promise<ApplicationSettings> {
-  return requestJson<ApplicationSettings>('/settings');
+export async function fetchSettings(adminToken?: string): Promise<ApplicationSettings> {
+  return requestJson<ApplicationSettings>('/settings', { adminToken });
 }
 
 export async function updateSettings(
@@ -180,12 +250,15 @@ export async function updateSettings(
   });
 }
 
-export async function fetchHistory(limit = 20): Promise<{ items: HistoryEntry[] }> {
-  return requestJson<{ items: HistoryEntry[] }>(`/history?limit=${limit}`);
+export async function fetchHistory(
+  limit = 20,
+  adminToken?: string,
+): Promise<{ items: HistoryEntry[] }> {
+  return requestJson<{ items: HistoryEntry[] }>(`/history?limit=${limit}`, { adminToken });
 }
 
-export async function clearServerHistory(): Promise<{ deleted_count: number }> {
-  return requestJson<{ deleted_count: number }>('/history', { method: 'DELETE' });
+export async function clearServerHistory(adminToken?: string): Promise<{ deleted_count: number }> {
+  return requestJson<{ deleted_count: number }>('/history', { method: 'DELETE', adminToken });
 }
 
 export async function createCrawlJob(
@@ -215,24 +288,15 @@ export async function getCrawlJob(jobId: number, adminToken: string): Promise<Cr
 }
 
 export async function stopCrawlJob(jobId: number, adminToken: string): Promise<CrawlJob> {
-  return requestJson<CrawlJob>(`/crawl/jobs/${jobId}/stop`, {
-    method: 'POST',
-    adminToken,
-  });
+  return requestJson<CrawlJob>(`/crawl/jobs/${jobId}/stop`, { method: 'POST', adminToken });
 }
 
 export async function pauseCrawlJob(jobId: number, adminToken: string): Promise<CrawlJob> {
-  return requestJson<CrawlJob>(`/crawl/jobs/${jobId}/pause`, {
-    method: 'POST',
-    adminToken,
-  });
+  return requestJson<CrawlJob>(`/crawl/jobs/${jobId}/pause`, { method: 'POST', adminToken });
 }
 
 export async function resumeCrawlJob(jobId: number, adminToken: string): Promise<CrawlJob> {
-  return requestJson<CrawlJob>(`/crawl/jobs/${jobId}/resume`, {
-    method: 'POST',
-    adminToken,
-  });
+  return requestJson<CrawlJob>(`/crawl/jobs/${jobId}/resume`, { method: 'POST', adminToken });
 }
 
 export async function fetchQueueSnapshot(adminToken: string): Promise<QueueSnapshot> {
@@ -250,6 +314,17 @@ export async function fetchWorkers(adminToken: string): Promise<WorkerHeartbeat[
   return requestJson<WorkerHeartbeat[]>('/crawl/workers', { adminToken });
 }
 
+export async function fetchSchedulerSnapshot(adminToken: string): Promise<SchedulerSnapshot> {
+  return requestJson<SchedulerSnapshot>('/crawl/scheduler', { adminToken });
+}
+
+export async function runSchedulerTick(adminToken: string): Promise<{ dispatched: number }> {
+  return requestJson<{ dispatched: number }>('/crawl/scheduler/run', {
+    method: 'POST',
+    adminToken,
+  });
+}
+
 export async function fetchBackups(adminToken: string): Promise<BackupResponse[]> {
   return requestJson<BackupResponse[]>('/index/backups', { adminToken });
 }
@@ -258,6 +333,66 @@ export async function verifyBackup(filename: string, adminToken: string): Promis
   return requestJson<BackupResponse>('/index/backups/verify', {
     method: 'POST',
     body: JSON.stringify({ filename }),
+    adminToken,
+  });
+}
+
+export async function restoreDatabaseBackup(
+  filename: string,
+  confirmationToken: string,
+  adminToken: string,
+): Promise<BackupRestoreResponse> {
+  return requestJson<BackupRestoreResponse>('/index/restore', {
+    method: 'POST',
+    body: JSON.stringify({ filename, confirmation_token: confirmationToken }),
+    adminToken,
+  });
+}
+
+export async function fetchTelemetry(adminToken: string): Promise<TelemetrySnapshot> {
+  return requestJson<TelemetrySnapshot>('/admin/telemetry', { adminToken });
+}
+
+export async function fetchPrometheusMetrics(adminToken: string): Promise<string> {
+  const headers = new Headers();
+  if (adminToken.trim()) headers.set('X-Admin-Token', adminToken.trim());
+  const resp = await fetch(`${getApiBase()}/metrics`, { headers });
+  if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
+  return await resp.text();
+}
+
+export async function fetchFederationPeers(adminToken: string): Promise<FederationPeer[]> {
+  return requestJson<FederationPeer[]>('/federation/peers', { adminToken });
+}
+
+export async function createFederationPeer(
+  payload: {
+    name: string;
+    base_url: string;
+    signing_alg: 'hmac-sha256' | 'ed25519';
+    secret_env_var?: string;
+    public_key_pem?: string;
+    timeout_ms?: number;
+  },
+  adminToken: string,
+): Promise<FederationPeer> {
+  return requestJson<FederationPeer>('/federation/peers', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    adminToken,
+  });
+}
+
+export async function deleteFederationPeer(peerId: number, adminToken: string): Promise<void> {
+  return requestJson<void>(`/federation/peers/${peerId}`, { method: 'DELETE', adminToken });
+}
+
+export async function pingFederationPeer(
+  peerId: number,
+  adminToken: string,
+): Promise<FederationPingResponse> {
+  return requestJson<FederationPingResponse>(`/federation/peers/${peerId}/ping`, {
+    method: 'POST',
     adminToken,
   });
 }
@@ -298,6 +433,7 @@ export async function createSource(
     source_type: string;
     locator: string;
     collection_id?: number | null;
+    schedule_minutes?: number;
   },
   adminToken: string,
 ): Promise<ContentSourceItem> {
@@ -311,7 +447,7 @@ export async function createSource(
 export async function syncSource(
   sourceId: number,
   adminToken: string,
-): Promise<{ source_id: number; crawl_job_id: number; status: string }> {
+): Promise<{ source_id: number; crawl_job_id: number | null; status: string }> {
   return requestJson(`/sources/${sourceId}/sync`, { method: 'POST', adminToken });
 }
 
@@ -329,7 +465,7 @@ export async function uploadDocumentFile(
   if (collectionId) form.append('collection_id', String(collectionId));
   const headers = new Headers();
   if (adminToken.trim()) headers.set('X-Admin-Token', adminToken.trim());
-  const resp = await fetch(`${API_BASE}/ingest/upload`, {
+  const resp = await fetch(`${getApiBase()}/ingest/upload`, {
     method: 'POST',
     body: form,
     headers,
@@ -388,6 +524,14 @@ export async function createBookmark(
 
 export async function deleteBookmark(id: number, adminToken?: string): Promise<void> {
   return requestJson<void>(`/bookmarks/${id}`, { method: 'DELETE', adminToken });
+}
+
+export async function downloadBookmarksExport(adminToken?: string): Promise<void> {
+  const headers = new Headers();
+  if (adminToken?.trim()) headers.set('X-Admin-Token', adminToken.trim());
+  const resp = await fetch(`${getApiBase()}/bookmarks/export`, { headers });
+  if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
+  triggerBlobDownload(await resp.blob(), 'bookmarks.json');
 }
 
 export async function fetchSessions(adminToken?: string): Promise<ResearchSessionItem[]> {
@@ -462,7 +606,11 @@ export async function fetchApiKeys(adminToken: string): Promise<ApiKeyInfo[]> {
 }
 
 export async function createApiKey(
-  payload: { name: string; scopes: Array<'read' | 'crawl' | 'index' | 'admin'> },
+  payload: {
+    name: string;
+    scopes: Array<'read' | 'crawl' | 'index' | 'admin'>;
+    owner_id?: string;
+  },
   adminToken: string,
 ): Promise<ApiKeyCreated> {
   return requestJson<ApiKeyCreated>('/admin/keys', {
@@ -476,10 +624,51 @@ export async function revokeApiKey(keyId: number, adminToken: string): Promise<v
   return requestJson<void>(`/admin/keys/${keyId}`, { method: 'DELETE', adminToken });
 }
 
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadSearchExportPost(
+  payload: {
+    q: string;
+    format: 'json' | 'csv';
+    mode?: string;
+    vertical?: string;
+    collection_id?: number;
+    domain?: string;
+    language?: string;
+    date_from?: string;
+    date_to?: string;
+    sort?: string;
+    safe_search?: string;
+    max_per_domain?: number;
+  },
+  adminToken?: string,
+): Promise<void> {
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  if (adminToken?.trim()) headers.set('X-Admin-Token', adminToken.trim());
+  const resp = await fetch(`${getApiBase()}/export`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
+  triggerBlobDownload(await resp.blob(), `search-results.${payload.format}`);
+}
+
 export function buildExportUrl(params: {
   q: string;
   format: 'json' | 'csv';
   mode?: string;
+  vertical?: string;
+  collection_id?: number;
   domain?: string;
   language?: string;
   date_from?: string;
@@ -492,6 +681,8 @@ export function buildExportUrl(params: {
   qs.set('q', params.q);
   qs.set('format', params.format);
   if (params.mode) qs.set('mode', params.mode);
+  if (params.vertical && params.vertical !== 'all') qs.set('vertical', params.vertical);
+  if (params.collection_id) qs.set('collection_id', String(params.collection_id));
   if (params.domain) qs.set('domain', params.domain);
   if (params.language) qs.set('language', params.language);
   if (params.date_from) qs.set('date_from', params.date_from);
@@ -501,5 +692,5 @@ export function buildExportUrl(params: {
   if (params.max_per_domain && params.max_per_domain > 0) {
     qs.set('max_per_domain', String(params.max_per_domain));
   }
-  return `${API_BASE}/export?${qs.toString()}`;
+  return `${getApiBase()}/export?${qs.toString()}`;
 }

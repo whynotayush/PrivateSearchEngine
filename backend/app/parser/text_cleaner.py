@@ -27,6 +27,15 @@ def clean_text(raw: str) -> str:
     return _MULTINEWLINE_RE.sub("\n\n", joined).strip()
 
 
+def clean_code_block(raw: str) -> str:
+    """Normalize line endings and control chars while preserving code indentation."""
+    if not raw:
+        return ""
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = _CONTROL_RE.sub("", normalized)
+    return "\n".join(line.rstrip() for line in cleaned.splitlines()).strip("\n")
+
+
 def clean_inline(raw: str) -> str:
     """Clean single-line text such as titles, headings, and descriptions safely."""
     if not raw:

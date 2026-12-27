@@ -108,8 +108,16 @@ def rebuild_link_graph_and_pagerank(
             .order_by(Document.id.asc())
         )
     )
+    all_url_rows = list(
+        session.execute(select(Document.id, Document.normalized_url, Document.is_duplicate_of_id))
+    )
+    url_to_id: dict[str, int] = {
+        str(norm_url): int(dup_target) if dup_target is not None else int(doc_id)
+        for doc_id, norm_url, dup_target in all_url_rows
+    }
     doc_ids = [int(r[0]) for r in rows]
-    url_to_id = {str(r[1]): int(r[0]) for r in rows}
+    for r in rows:
+        url_to_id[str(r[1])] = int(r[0])
 
     edges: list[tuple[int, int]] = []
     edge_anchors: dict[tuple[int, int], str] = {}
@@ -168,8 +176,10 @@ def rebuild_link_graph_and_pagerank(
     )
 
     session.execute(update(Document).values(pagerank_score=0.0))
-    for doc_id, score in scores.items():
-        session.execute(update(Document).where(Document.id == doc_id).values(pagerank_score=score))
+    if scores:
+        batch_rows = [{"id": doc_id, "pagerank_score": score} for doc_id, score in scores.items()]
+        session.execute(update(Document), batch_rows)
+        session.expire_all()
     session.flush()
 
     return PageRankReport(

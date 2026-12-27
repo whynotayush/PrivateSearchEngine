@@ -503,6 +503,10 @@ class CrawlerEngine:
                         doc_row = DocumentRepository(session).get_by_normalized_url(item_norm)
                         if doc_row is not None:
                             doc_row.crawled_at = datetime.now(UTC)
+                            if result.etag:
+                                doc_row.etag = result.etag
+                            if result.last_modified:
+                                doc_row.last_modified = result.last_modified
                         CrawlJobRepository(session).add_attempt(
                             CrawlAttempt(
                                 crawl_job_id=job_id,
@@ -836,9 +840,13 @@ class CrawlerEngine:
                     "paused"
                     if paused
                     else (
-                        "completed_with_errors"
-                        if failed_count > 0 and indexed_count > 0
-                        else "completed"
+                        "failed"
+                        if failed_count > 0 and indexed_count == 0
+                        else (
+                            "completed_with_errors"
+                            if failed_count > 0 and indexed_count > 0
+                            else "completed"
+                        )
                     )
                 )
             )

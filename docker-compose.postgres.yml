@@ -1,7 +1,8 @@
-# Optional scale overlay: PostgreSQL + pgvector + persistent Redis durable queue + worker.
-# Require explicit secrets in .env (never commit .env):
-#   PSE_POSTGRES_PASSWORD=<strong-random-password>
-#   PSE_ADMIN_API_KEY=<strong-random-token>
+# Optional scale overlay: PostgreSQL + pgvector + authenticated persistent Redis queue + worker.
+# Require explicit URL-safe random secrets in .env (never commit .env):
+#   PSE_POSTGRES_PASSWORD=<python3 -c "import secrets; print(secrets.token_urlsafe(24))">
+#   PSE_REDIS_PASSWORD=<python3 -c "import secrets; print(secrets.token_urlsafe(24))">
+#   PSE_ADMIN_API_KEY=<python3 -c "import secrets; print(secrets.token_urlsafe(32))">
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
 
@@ -24,13 +25,20 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    environment:
+      PSE_REDIS_PASSWORD: ${PSE_REDIS_PASSWORD:?Set PSE_REDIS_PASSWORD in .env}
+    command:
+      [
+        "sh",
+        "-c",
+        "exec redis-server --appendonly yes --appendfsync everysec --requirepass \"$$PSE_REDIS_PASSWORD\"",
+      ]
     volumes:
       - redisdata:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$PSE_REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -42,6 +50,7 @@ services:
     command: ["sh", "-c", "alembic upgrade head && python -m app.database.init_postgres"]
     environment:
       PSE_DATABASE_URL: postgresql+psycopg://pse:${PSE_POSTGRES_PASSWORD:?Set PSE_POSTGRES_PASSWORD in .env}@postgres:5432/private_search
+      PSE_AUTO_CREATE_SCHEMA: "false"
     depends_on:
       postgres:
         condition: service_healthy
@@ -55,8 +64,9 @@ services:
         condition: service_healthy
     environment:
       PSE_DATABASE_URL: postgresql+psycopg://pse:${PSE_POSTGRES_PASSWORD:?Set PSE_POSTGRES_PASSWORD in .env}@postgres:5432/private_search
+      PSE_AUTO_CREATE_SCHEMA: "false"
       PSE_QUEUE_BACKEND: redis
-      PSE_REDIS_URL: redis://redis:6379/0
+      PSE_REDIS_URL: redis://:${PSE_REDIS_PASSWORD:?Set PSE_REDIS_PASSWORD in .env}@redis:6379/0
       PSE_EMBEDDED_WORKER_ENABLED: "false"
 
   worker:
@@ -71,9 +81,23 @@ services:
         condition: service_healthy
     environment:
       PSE_DATABASE_URL: postgresql+psycopg://pse:${PSE_POSTGRES_PASSWORD:?Set PSE_POSTGRES_PASSWORD in .env}@postgres:5432/private_search
+      PSE_AUTO_CREATE_SCHEMA: "false"
       PSE_QUEUE_BACKEND: redis
-      PSE_REDIS_URL: redis://redis:6379/0
+      PSE_REDIS_URL: redis://:${PSE_REDIS_PASSWORD:?Set PSE_REDIS_PASSWORD in .env}@redis:6379/0
+      PSE_WORKER_HEARTBEAT_FILE: /tmp/worker.heartbeat
       PSE_CRAWLER_RESPECT_ROBOTS: "true"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os,sys,time; p='/tmp/worker.heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time()-os.path.getmtime(p))<180 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     restart: unless-stopped
 
 volumes:

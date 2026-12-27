@@ -98,13 +98,16 @@ class IndexManager:
             )
         }
         fts_count = len(fts_ids)
+        label = "FTS5" if self.ft_backend.dialect_name == "sqlite" else "Full-text"
         extra_issues: list[str] = []
         if fts_count != report.total_documents:
-            extra_issues.append(f"FTS5 row count {fts_count} != documents {report.total_documents}")
+            extra_issues.append(
+                f"{label} row count {fts_count} != documents {report.total_documents}"
+            )
         if fts_ids != canonical_ids:
             missing = len(canonical_ids - fts_ids)
             stale = len(fts_ids - canonical_ids)
-            extra_issues.append(f"FTS5 ID set mismatch (missing={missing}, stale={stale})")
+            extra_issues.append(f"{label} ID set mismatch (missing={missing}, stale={stale})")
         if extra_issues:
             report = IntegrityReport(
                 ok=False,

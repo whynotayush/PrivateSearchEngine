@@ -56,14 +56,33 @@ class WordPieceTokenizer:
             return True
         return unicodedata.category(ch).startswith("P")
 
+    @staticmethod
+    def _is_cjk_char(ch: str) -> bool:
+        cp = ord(ch)
+        return (
+            (0x3040 <= cp <= 0x30FF)
+            or (0x3400 <= cp <= 0x4DBF)
+            or (0x4E00 <= cp <= 0x9FFF)
+            or (0xAC00 <= cp <= 0xD7AF)
+            or (0xF900 <= cp <= 0xFAFF)
+        )
+
     def _basic_tokenize(self, text: str) -> list[str]:
         normalized = unicodedata.normalize("NFKC", text)
         if self.do_lower_case:
-            normalized = "".join(
-                ch
-                for ch in unicodedata.normalize("NFD", normalized.lower())
-                if unicodedata.category(ch) != "Mn"
-            )
+            out_chars: list[str] = []
+            for ch in normalized.lower():
+                cp = ord(ch)
+                # Preserve Indic, Arabic, and Hebrew combining marks; fold Latin accents only.
+                if (0x0590 <= cp <= 0x06FF) or (0x0900 <= cp <= 0x0D7F):
+                    out_chars.append(ch)
+                else:
+                    out_chars.extend(
+                        c
+                        for c in unicodedata.normalize("NFD", ch)
+                        if unicodedata.category(c) != "Mn"
+                    )
+            normalized = "".join(out_chars)
         tokens: list[str] = []
         current: list[str] = []
         for ch in normalized:
@@ -71,7 +90,7 @@ class WordPieceTokenizer:
                 if current:
                     tokens.append("".join(current))
                     current.clear()
-            elif self._is_punctuation(ch):
+            elif self._is_punctuation(ch) or self._is_cjk_char(ch):
                 if current:
                     tokens.append("".join(current))
                     current.clear()

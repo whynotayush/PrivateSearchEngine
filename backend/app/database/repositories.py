@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -81,15 +82,37 @@ class DocumentRepository:
             select(Document).where(Document.normalized_url == normalized_url)
         )
 
-    def find_by_content_hash(self, content_hash: str) -> Document | None:
-        return self.session.scalar(
+    def find_by_content_hash(
+        self, content_hash: str, *, owner_id: str | None = None
+    ) -> Document | None:
+        stmt = (
             select(Document)
             .where(Document.content_hash == content_hash, Document.is_duplicate_of_id.is_(None))
             .order_by(Document.id.asc())
         )
+        if owner_id is None:
+            stmt = stmt.where(Document.owner_id.is_(None))
+        else:
+            stmt = stmt.where(Document.owner_id == owner_id)
+        return self.session.scalar(stmt)
 
-    def list_canonical_simhashes(self, exclude_doc_id: int | None = None) -> list[tuple[int, str]]:
-        stmt = select(Document.id, Document.simhash).where(Document.is_duplicate_of_id.is_(None))
+    def list_canonical_simhashes(
+        self,
+        exclude_doc_id: int | None = None,
+        *,
+        owner_id: str | None = None,
+        limit: int = 10_000,
+    ) -> list[tuple[int, str]]:
+        stmt = (
+            select(Document.id, Document.simhash)
+            .where(Document.is_duplicate_of_id.is_(None))
+            .order_by(Document.id.desc())
+            .limit(limit)
+        )
+        if owner_id is None:
+            stmt = stmt.where(Document.owner_id.is_(None))
+        else:
+            stmt = stmt.where(Document.owner_id == owner_id)
         if exclude_doc_id is not None:
             stmt = stmt.where(Document.id != exclude_doc_id)
         return [(row[0], row[1]) for row in self.session.execute(stmt)]
@@ -115,17 +138,15 @@ class DocumentRepository:
         return document
 
     def delete_document(self, document: Document) -> None:
-        domain = document.domain
+        domain_id = document.domain_id
         was_canonical = document.is_duplicate_of_id is None
-        bind = self.session.get_bind()
-        if bind is not None and bind.dialect.name == "sqlite":
-            self.session.execute(
-                text("DELETE FROM documents_fts WHERE doc_id = :doc_id"),
-                {"doc_id": document.id},
-            )
         self.session.delete(document)
-        if was_canonical and domain is not None and domain.doc_count > 0:
-            domain.doc_count -= 1
+        if was_canonical and domain_id is not None:
+            self.session.execute(
+                update(Domain)
+                .where(Domain.id == domain_id, Domain.doc_count > 0)
+                .values(doc_count=Domain.doc_count - 1)
+            )
         self.session.flush()
 
 
@@ -144,6 +165,8 @@ class CrawlJobRepository:
         blocked_domains: list[str],
         *,
         collection_id: int | None = None,
+        source_id: int | None = None,
+        owner_id: str | None = None,
         status: str = "pending",
     ) -> CrawlJob:
         job = CrawlJob(
@@ -154,6 +177,8 @@ class CrawlJobRepository:
             allowed_domains_json=json.dumps([d.lower() for d in allowed_domains]),
             blocked_domains_json=json.dumps([d.lower() for d in blocked_domains]),
             collection_id=collection_id,
+            source_id=source_id,
+            owner_id=owner_id,
         )
         self.session.add(job)
         self.session.flush()
@@ -162,8 +187,12 @@ class CrawlJobRepository:
     def get_job(self, job_id: int) -> CrawlJob | None:
         return self.session.get(CrawlJob, job_id)
 
-    def list_jobs(self, limit: int = 50, offset: int = 0) -> list[CrawlJob]:
+    def list_jobs(
+        self, limit: int = 50, offset: int = 0, *, owner_id: str | None = None
+    ) -> list[CrawlJob]:
         stmt = select(CrawlJob).order_by(CrawlJob.id.desc()).offset(offset).limit(limit)
+        if owner_id is not None:
+            stmt = stmt.where(CrawlJob.owner_id == owner_id)
         return list(self.session.scalars(stmt))
 
     def list_attempts(self, job_id: int, limit: int = 200) -> list[CrawlAttempt]:
@@ -245,11 +274,23 @@ class SettingsRepository:
             history_retention_days=defaults.history_retention_days,
             store_search_history=defaults.store_search_history,
             offline_cache_enabled=defaults.offline_cache_enabled,
+            federation_enabled=defaults.federation_enabled,
+            clustering_enabled=defaults.default_clustering_enabled,
+            prf_enabled=defaults.default_prf_enabled,
+            allow_external_image_previews=defaults.allow_external_image_previews,
+            otel_enabled=defaults.otel_enabled,
             embeddings_enabled=defaults.embeddings_enabled,
             embedding_model_name=defaults.embedding_model_name,
         )
-        self.session.add(record)
-        self.session.flush()
+        try:
+            with self.session.begin_nested():
+                self.session.add(record)
+                self.session.flush()
+        except IntegrityError:
+            existing = self.session.get(ApplicationSettings, 1)
+            if existing is not None:
+                return existing
+            raise
         return record
 
 
@@ -396,3 +437,15 @@ class IndexMetadataRepository:
     def get_all(self) -> dict[str, object]:
         rows = self.session.scalars(select(IndexMetadata))
         return {row.key: json.loads(row.value_json) for row in rows}
+
+    def get_corpus_revision(self) -> int:
+        raw = self.get_value("corpus_revision", 1)
+        try:
+            return int(raw) if isinstance(raw, (int, str, float)) else 1
+        except (TypeError, ValueError):
+            return 1
+
+    def bump_corpus_revision(self) -> int:
+        next_rev = self.get_corpus_revision() + 1
+        self.set_value("corpus_revision", next_rev)
+        return next_rev

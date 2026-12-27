@@ -2,6 +2,24 @@
 
 All notable changes to Private Search Engine are documented in this file.
 
+## [0.7.0] - 2026-12-27
+
+### Added
+- **Structured Extraction, Knowledge Cards, Code & Image Verticals (`app/parser/structured_extractor.py`, `app/retrieval/knowledge_cards.py`)**: Extracted JSON-LD entities, OpenGraph metadata, safe image metadata, and Markdown/HTML code blocks (`programming_lang`, Python/code symbols) powering `code` and `images` verticals, `KnowledgeCard`, `CodeResultCard`, and privacy-first click-to-load `ImageResultGrid`.
+- **Opt-In SSRF-Safe Image Proxy (`/api/v1/images/proxy`)**: Disabled by default (`PSE_ALLOW_EXTERNAL_IMAGE_PREVIEWS=false`, `PSE_ALLOW_IMAGE_PROXY=false`); enforces SSRF/redirect checks, blocks SVG/active types, caps bytes, and returns sandbox CSP + `nosniff`.
+- **PRF Query Expansion, Result Clustering & Indic/CJK Spellcheck (`app/retrieval/prf.py`, `clustering.py`, `spellcheck.py`)**: Added optional Pseudo-Relevance Feedback refinement chips, domain/title result clustering (`ClusterGroup`), non-overlapping highlight merging, and Unicode spellcheck.
+- **Persistent Lease-Locked Source Scheduler (`app/services/source_scheduler.py`)**: Recurring RSS/Atom/sitemap/local-dir sync scheduler visible inside `AdminDrawer` (`SchedulerPanel`).
+- **Opt-In Privacy-Preserving Federation (`app/federation/`, `app/api/routes/federation.py`)**: Disabled by default (`PSE_FEDERATION_ENABLED=false`). Implements HMAC-SHA256 / optional Ed25519 signed peer queries, ±60s replay protection, nonce cache, circuit breaker, SSRF guards, per-peer rate limits, and explicit UI toggle.
+- **OpenTelemetry, Metrics & Verified Backups (`app/services/telemetry.py`, `backups.py`, `metrics.py`)**: Optional PII-scrubbing OTel tracing (`PSE_OTEL_ENABLED=false`), worker/backup/federation Prometheus metrics, SHA-256 tamper-checked backup restore, PostgreSQL `pg_dump` support, and optional `[s3]` backup target.
+- **Android APK & Tauri v2 Desktop Clients (`android/`, `src-tauri/`)**: Clean-room zero-tracker Kotlin Android shell (`io.github.whynotayush.privatesearch`, offline bundled UI + self-hosted server switcher + `allowBackup="false"` + strict `network_security_config.xml`) built in CI (`android-apk` job), plus least-privilege Tauri v2 desktop scaffold (`src-tauri/`, `desktop.yml`) and validators.
+- **Frontend, Extension `v0.7.0`, Playwright E2E, Observability & Helm**: Modular `ModalShell`/`OpsPanels`/`RankingExplanationPanel`, runtime server URL override (`pse_server_url_v1`), `Promise.allSettled` admin/workspace resilience, POST Blob search export, WAI-ARIA arrow-key vertical tabs, `sw.js` `v7`, `extension/shared.js` + `Alt+Shift+P` shortcut + zero inline styles, Playwright Chromium E2E CI job (`frontend/e2e/run_e2e.mjs`), Grafana/Prometheus/ServiceMonitor manifests (`deploy/observability/`), and non-root read-only Helm chart (`deploy/helm/private-search-engine/`).
+- **Upgraded Quality Lab (`benchmarks/quality_lab.py`)**: Expanded to 48 docs / 12 train / 18 held-out queries (`ko` & `zh`), `hybrid_prf_expanded`, clustering purity/pair-F1 eval, and optional `--dataset-dir` BEIR loader.
+
+### Fixed & Hardened
+- Fixed runtime `allow_loopback_in_tests=` `TypeError` bugs in `source_scheduler.py`, `federation/client.py`, and `api/routes/federation.py` (renamed to `allow_loopback=`).
+- Fixed circular import (`backends.py` ↔ `pgvector_store.py` ↔ `keyword_retriever.py`), `pagerank.py` SQLAlchemy bulk update crash, `fetcher.py` `bytearray` response attribute error, `code` vertical filtering for HTML pages with code blocks, `DocumentModal` `confirmingDocId` reset, `WorkspaceModal` ESLint `react-hooks/set-state-in-effect`, and `useFocusTrap` visibility check.
+- Hardened `docker-compose.postgres.yml` with Redis `requirepass` + AOF + worker heartbeat healthcheck + `PSE_AUTO_CREATE_SCHEMA=false`, and aligned `backend/Dockerfile` (`UID 10001`, `postgresql-client`) and `frontend/Dockerfile` (`node:22-alpine`).
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

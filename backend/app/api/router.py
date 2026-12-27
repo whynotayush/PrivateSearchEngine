@@ -8,6 +8,7 @@ from app.api.routes import (
     auth_keys,
     crawl,
     documents,
+    federation,
     health,
     history,
     index,
@@ -27,3 +28,4 @@ api_router.include_router(crawl.ops_router)
 api_router.include_router(index.router)
 api_router.include_router(auth_keys.router)
 api_router.include_router(workspace.router)
+api_router.include_router(federation.router)

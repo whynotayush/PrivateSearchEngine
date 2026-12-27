@@ -25,10 +25,20 @@ if (!manifest.browser_specific_settings?.gecko?.id) {
 if (!manifest.omnibox?.keyword) {
   throw new Error('Extension must declare omnibox keyword');
 }
+if (!manifest.content_security_policy?.extension_pages) {
+  throw new Error('Extension must declare explicit MV3 content_security_policy.extension_pages');
+}
+if (!manifest.commands?._execute_action) {
+  throw new Error('Extension must declare _execute_action keyboard command');
+}
 if (!manifest.background?.service_worker || !Array.isArray(manifest.background?.scripts)) {
   throw new Error('Extension background must declare both service_worker and scripts');
 }
+if (!manifest.background.scripts.includes('shared.js')) {
+  throw new Error('Extension background.scripts must include shared.js for Firefox MV3');
+}
 const requiredFiles = [
+  'shared.js',
   'popup.html',
   'popup.css',
   'popup.js',
@@ -52,7 +62,7 @@ const forbiddenPatterns = [
   { label: 'eval(', re: /\beval\s*\(/ },
   { label: 'new Function(', re: /\bnew\s+Function\s*\(/ },
 ];
-for (const jsFile of ['popup.js', 'options.js', 'background.js']) {
+for (const jsFile of ['shared.js', 'popup.js', 'options.js', 'background.js']) {
   const src = fs.readFileSync(path.join(extDir, jsFile), 'utf8');
   for (const pat of forbiddenPatterns) {
     if (pat.re.test(src)) {
@@ -61,13 +71,22 @@ for (const jsFile of ['popup.js', 'options.js', 'background.js']) {
   }
   new vm.Script(src, { filename: jsFile });
 }
+const optionsHtml = fs.readFileSync(path.join(extDir, 'options.html'), 'utf8');
+if (/\bstyle="/i.test(optionsHtml)) {
+  throw new Error('options.html must not contain inline style attributes');
+}
 const popupHtml = fs.readFileSync(path.join(extDir, 'popup.html'), 'utf8');
-if (!popupHtml.includes('!strict')) {
-  throw new Error('popup.html must offer !strict bang shortcut');
+if (!popupHtml.includes('!strict') || !popupHtml.includes('private-toggle')) {
+  throw new Error('popup.html must offer !strict bang shortcut and Private POST toggle');
 }
 const swSrc = fs.readFileSync(path.join(repoRoot, 'frontend/public/sw.js'), 'utf8');
 new vm.Script(swSrc, { filename: 'sw.js' });
-if (!swSrc.includes('no-store')) {
-  throw new Error('sw.js must honor Cache-Control no-store');
+if (
+  !swSrc.includes('no-store') ||
+  !swSrc.includes('pse-search-v7') ||
+  !swSrc.includes('GET_CACHE_STATS') ||
+  !swSrc.includes('/api/v1/federation')
+) {
+  throw new Error('sw.js must honor no-store, v7 cache, GET_CACHE_STATS, and skip federation');
 }
 console.log('EXTENSION_AND_SW_VALID_OK');

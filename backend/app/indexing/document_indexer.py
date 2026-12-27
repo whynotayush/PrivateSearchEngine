@@ -72,19 +72,24 @@ class DocumentIndexer:
         resolved_lang = page.language or detect_language_from_text(page.main_text or page.title)
 
         duplicate_of_id: int | None = None
-        exact_match = doc_repo.find_by_content_hash(page.content_hash)
+        exact_match = doc_repo.find_by_content_hash(page.content_hash, owner_id=owner_id)
         if exact_match is not None and (existing is None or exact_match.id != existing.id):
             duplicate_of_id = exact_match.id
         else:
             exclude_id = existing.id if existing is not None else None
             for cand_id, cand_simhash in doc_repo.list_canonical_simhashes(
-                exclude_doc_id=exclude_id
+                exclude_doc_id=exclude_id, owner_id=owner_id
             ):
                 if is_near_duplicate(
                     page.simhash, cand_simhash, max_distance=self.simhash_max_distance
                 ):
                     duplicate_of_id = cand_id
                     break
+
+        entities_serialized = json.dumps(list(page.entities), ensure_ascii=False)
+        images_serialized = json.dumps(list(page.images), ensure_ascii=False)
+        symbols_serialized = json.dumps(list(page.code_symbols), ensure_ascii=False)
+        resolved_prog_lang = programming_lang or page.programming_lang
 
         headings_serialized = json.dumps(
             [{"level": h.level, "text": h.text} for h in page.headings], ensure_ascii=False
@@ -141,9 +146,12 @@ class DocumentIndexer:
                 source_id=source_id,
                 collection_id=collection_id,
                 file_type=file_type,
-                programming_lang=programming_lang,
+                programming_lang=resolved_prog_lang,
                 publisher=publisher,
                 owner_id=owner_id,
+                entities_json=entities_serialized,
+                images_json=images_serialized,
+                code_symbols_json=symbols_serialized,
                 crawled_at=now,
                 indexed_at=now,
             )
@@ -179,12 +187,15 @@ class DocumentIndexer:
                 existing.collection_id = collection_id
             if file_type is not None:
                 existing.file_type = file_type
-            if programming_lang is not None:
-                existing.programming_lang = programming_lang
+            if resolved_prog_lang is not None:
+                existing.programming_lang = resolved_prog_lang
             if publisher is not None:
                 existing.publisher = publisher
             if owner_id is not None:
                 existing.owner_id = owner_id
+            existing.entities_json = entities_serialized
+            existing.images_json = images_serialized
+            existing.code_symbols_json = symbols_serialized
             existing.crawled_at = now
             existing.indexed_at = now
             doc = existing

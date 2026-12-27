@@ -1,0 +1,58 @@
+groups:
+  - name: private-search-engine
+    rules:
+      - alert: PSESearchLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(pse_search_duration_ms_bucket[5m]))) > 500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Private Search Engine p95 search latency exceeds 500 ms"
+
+      - alert: PSEHttp5xxSpike
+        expr: sum(rate(pse_http_requests_total{status_class="5xx"}[5m])) > 0.5
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Private Search Engine is returning elevated HTTP 5xx responses"
+
+      - alert: PSEIndexParityDrift
+        expr: abs(pse_indexed_documents - pse_fts5_documents) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Canonical inverted index and FTS/tsvector document counts diverged"
+
+      - alert: PSENoActiveWorkers
+        expr: pse_workers_active == 0 and sum(pse_crawl_queue_items{status="queued"}) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Queued crawl work exists but zero active worker heartbeats are reported"
+
+      - alert: PSEDeadLetterQueueGrowing
+        expr: pse_crawl_queue_items{status="dead_letter"} > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Crawl queue contains dead-letter items requiring inspection"
+
+      - alert: PSEBackupStale
+        expr: pse_last_backup_age_seconds > 172800
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latest verified Private Search Engine backup is older than 48 hours"
+
+      - alert: PSEFederationErrorsHigh
+        expr: sum(rate(pse_federation_peer_calls_total{outcome="failed"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbound federation peer requests are failing"

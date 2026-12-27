@@ -27,12 +27,18 @@ class SafeJsonFormatter(logging.Formatter):
     """Emit structured JSON log lines with sensitive field redaction."""
 
     def format(self, record: logging.LogRecord) -> str:
+        from app.services.telemetry import current_trace_ids
+
         payload: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": redact_sensitive(record.getMessage()),
         }
+        trace_id, span_id = current_trace_ids()
+        if trace_id and span_id:
+            payload["trace_id"] = trace_id
+            payload["span_id"] = span_id
         if record.exc_info and record.exc_info[0] is not None:
             payload["exception"] = redact_sensitive(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False)

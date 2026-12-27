@@ -16,22 +16,38 @@
         <input
           id="query-input"
           type="search"
-          placeholder="Search or compute (e.g. 2+3*10)"
+          placeholder="Search or compute (e.g. SQRT(16))"
           aria-label="Search query"
           autocomplete="off"
           autofocus
         />
+        <button type="submit" class="primary-btn">Go</button>
+      </form>
+      <div class="controls-row">
         <select id="bang-select" aria-label="Search mode shortcut">
-          <option value="">Default</option>
+          <option value="">Default mode</option>
           <option value="!kw">!kw</option>
           <option value="!hyb">!hyb</option>
           <option value="!sem">!sem</option>
           <option value="!date">!date</option>
           <option value="!strict">!strict</option>
         </select>
-        <button type="submit" class="primary-btn">Go</button>
-      </form>
+        <select id="vertical-select" aria-label="Search vertical">
+          <option value="all">All</option>
+          <option value="web">Web</option>
+          <option value="news">News</option>
+          <option value="documents">Documents</option>
+          <option value="docs">Tech Docs</option>
+          <option value="code">Code</option>
+          <option value="images">Images</option>
+        </select>
+        <label class="check-row">
+          <input id="private-toggle" type="checkbox" />
+          Private POST
+        </label>
+      </div>
       <div id="status" class="status" role="status" aria-live="polite"></div>
+      <div id="dym-box" class="status" hidden></div>
       <section id="instant-box" class="instant-box" hidden>
         <div id="instant-expr" class="instant-expr"></div>
         <div id="instant-val" class="instant-val"></div>
@@ -41,6 +57,7 @@
         <button id="open-full" type="button" class="link-btn">Open full web interface</button>
       </footer>
     </main>
+    <script src="shared.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

@@ -41,3 +41,16 @@ frontend/coverage/
 Thumbs.db
 .vscode/
 .idea/
+
+# Android & Desktop build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/web/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+src-tauri/target/
+src-tauri/gen/

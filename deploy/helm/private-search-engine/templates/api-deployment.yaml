@@ -1,0 +1,97 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pse.fullname" . }}-api
+  labels:
+    {{- include "pse.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.replicaCount.api }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "pse.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        {{- include "pse.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: {{ include "pse.fullname" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.securityContext.pod | nindent 8 }}
+      containers:
+        - name: api
+          image: "{{ .Values.image.backend.repository }}:{{ .Values.image.backend.tag }}"
+          imagePullPolicy: {{ .Values.image.backend.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext.container | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: {{ .Values.existingSecret }}
+          env:
+            - name: PSE_DEPLOYMENT_MODE
+              value: {{ .Values.config.deploymentMode | quote }}
+            - name: PSE_QUEUE_BACKEND
+              value: {{ .Values.config.queueBackend | quote }}
+            - name: PSE_EMBEDDED_WORKER_ENABLED
+              value: {{ .Values.config.embeddedWorkerEnabled | quote }}
+            - name: PSE_AUTO_CREATE_SCHEMA
+              value: {{ .Values.config.autoCreateSchema | quote }}
+            - name: PSE_STORE_SEARCH_HISTORY
+              value: {{ .Values.config.storeSearchHistory | quote }}
+            - name: PSE_OFFLINE_CACHE_ENABLED
+              value: {{ .Values.config.offlineCacheEnabled | quote }}
+            - name: PSE_ALLOW_EXTERNAL_IMAGE_PREVIEWS
+              value: {{ .Values.config.allowExternalImagePreviews | quote }}
+            - name: PSE_ALLOW_IMAGE_PROXY
+              value: {{ .Values.config.allowImageProxy | quote }}
+            - name: PSE_FEDERATION_ENABLED
+              value: {{ .Values.config.federationEnabled | quote }}
+            - name: PSE_OTEL_ENABLED
+              value: {{ .Values.config.otelEnabled | quote }}
+            - name: PSE_OTEL_SERVICE_NAME
+              value: {{ .Values.config.otelServiceName | quote }}
+            - name: PSE_ALLOWED_ORIGINS
+              value: {{ .Values.config.allowedOrigins | quote }}
+            - name: PSE_LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            - name: PSE_CRAWLER_RESPECT_ROBOTS
+              value: {{ .Values.config.crawlerRespectRobots | quote }}
+            - name: PSE_SCHEDULER_ENABLED
+              value: {{ .Values.config.schedulerEnabled | quote }}
+            - name: PSE_FORWARDED_ALLOW_IPS
+              value: {{ .Values.config.forwardedAllowIps | quote }}
+            - name: PSE_TRUST_PROXY_HEADERS
+              value: {{ .Values.config.trustProxyHeaders | quote }}
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health?strict=1
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /app/data
+          resources:
+            {{- toYaml .Values.resources.api | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          emptyDir: {}

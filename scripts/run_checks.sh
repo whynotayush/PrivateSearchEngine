@@ -19,12 +19,13 @@ cd "$ROOT_DIR/backend"
 "$RUFF_BIN" format --check --config pyproject.toml app tests ../benchmarks
 "$PY_BIN" -m mypy app
 PSE_DATABASE_URL="sqlite:///$MIGRATE_DB" "$PY_BIN" -m alembic upgrade head
+PSE_DATABASE_URL="sqlite:///$MIGRATE_DB" "$PY_BIN" -m alembic downgrade 0005_v06_platform_upgrade
 PSE_DATABASE_URL="sqlite:///$MIGRATE_DB" "$PY_BIN" -m alembic downgrade 0004_v04_rbac_and_queue
 PSE_DATABASE_URL="sqlite:///$MIGRATE_DB" "$PY_BIN" -m alembic upgrade head
 "$PY_BIN" -m pytest -v
 "$PY_BIN" ../benchmarks/quality_lab.py --check-regression
 
-echo "=== Frontend & extension checks ==="
+echo "=== Frontend, extension, Android & Tauri checks ==="
 cd "$ROOT_DIR/frontend"
 pnpm lint
 pnpm format:check
@@ -32,6 +33,8 @@ pnpm typecheck
 pnpm test
 pnpm build
 node ../scripts/validate_extension.mjs
+node ../scripts/validate_android_project.mjs
+node ../scripts/validate_tauri_config.mjs
 "$PY_BIN" ../scripts/package_extension.py
 "$PY_BIN" ../scripts/generate_sbom.py
 

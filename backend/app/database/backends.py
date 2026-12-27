@@ -125,10 +125,12 @@ class PostgresFullTextBackend:
 
     def delete_document(self, session: Session, doc_id: int) -> None:
         try:
-            self.pgvector_store.delete_embedding(session, doc_id)
+            with session.begin_nested():
+                self.pgvector_store.delete_embedding(session, doc_id)
         except (OperationalError, ProgrammingError):
-            # pgvector table may be absent when vector extension is not enabled
-            session.rollback()
+            # pgvector table may be absent when vector extension is not enabled;
+            # savepoint rollback preserves the outer deletion transaction.
+            return None
 
     def rebuild_all(self, session: Session) -> int:
         return self.count_rows(session)
@@ -142,12 +144,17 @@ class PostgresFullTextBackend:
         )
 
     def indexed_doc_ids(self, session: Session) -> set[int]:
-        return {
-            int(doc_id)
-            for doc_id in session.scalars(
-                select(Document.id).where(Document.is_duplicate_of_id.is_(None))
-            )
-        }
+        try:
+            with session.begin_nested():
+                rows = session.execute(
+                    text(
+                        "SELECT id FROM documents "
+                        "WHERE is_duplicate_of_id IS NULL AND search_tsv IS NOT NULL"
+                    )
+                )
+                return {int(r[0]) for r in rows}
+        except (OperationalError, ProgrammingError):
+            return set()
 
     def suggest_surface_terms(self, session: Session, prefix: str, *, limit: int = 8) -> list[str]:
         cleaned = prefix.strip().lower()

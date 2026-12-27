@@ -1,25 +1,12 @@
-# Private Search Engine Companion Extension (MV3)
+# Private Search Engine Companion Extension (v0.7.0)
 
-Clean-room original Manifest V3 browser extension for **Firefox 121+** and **Chromium 121+**.
+Clean-room cross-browser **Manifest V3** extension supporting **Firefox 121+** and **Chromium 121+**.
 
-## Capabilities (`v0.5.0`)
-- Popup search with local `!bang` selector (`!kw`, `!hyb`, `!sem`, `!date`, `!strict`) and Instant Answer card.
-- Address-bar **Omnibox** keyword: type `pse <query>`.
-- Right-click **context menus**:
-  - Search selected text with your Private Search Engine instance.
-  - Queue a page or link URL to crawl using an optional **`crawl`-scoped API key** (never use an `admin` key).
-- Strict DOM `textContent` rendering (zero `innerHTML`) and zero external telemetry.
-- Original PNG icons generated in `extension/icons/` (`16`, `48`, `128`).
+## Features
+- Toolbar popup (`Alt+Shift+P`) with bang shortcuts (`!kw`, `!hyb`, `!sem`, `!date`, `!strict`), vertical selector (`All`, `Web`, `News`, `Documents`, `Tech Docs`, `Code`, `Images`), **Private POST** mode toggle, `AbortController` cancellation, `did_you_mean` suggestions, and local instant answers.
+- Address-bar omnibox keyword: `pse <query>`.
+- Context menu actions: search selected text, or queue a page URL for crawling using an optional **crawl-scoped** API key (never use an admin key).
+- Explicit MV3 `content_security_policy`, zero inline styles, zero third-party requests, and minimal default host permissions (`http://127.0.0.1/*`, `http://localhost/*`) with optional host permission prompts for remote HTTPS instances (including during Connection Test).
 
-## Load Locally
-- **Chromium**: Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `extension/`.
-- **Firefox 121+**: Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and choose `extension/manifest.json`.
-
-## Remote HTTPS Self-Hosted Instance
-By default `host_permissions` only allow `http://127.0.0.1/*` and `http://localhost/*`. Add your private instance origin (for example `"https://search.example.internal/*"`) to `extension/manifest.json` before packaging.
-
-## Validate & Package
-```bash
-node scripts/validate_extension.mjs
-python3 scripts/package_extension.py
-```
+## Packaging
+Run `python3 scripts/package_extension.py` to generate deterministic Chromium `.zip`, Firefox `.xpi`, and `SHA256SUMS.txt` under `dist/`.

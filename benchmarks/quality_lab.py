@@ -32,6 +32,10 @@ from app.parser.html_parser import parse_html_document  # noqa: E402
 from app.ranking.pagerank import rebuild_link_graph_and_pagerank  # noqa: E402
 from app.ranking.ranking_engine import RankingEngine, RankingWeights  # noqa: E402
 from app.ranking.reranker import ProximityReranker  # noqa: E402
+from app.retrieval.clustering import (  # noqa: E402
+    cluster_candidates,
+    evaluate_clustering_purity_and_pair_f1,
+)
 from app.retrieval.hybrid_retriever import HybridRetriever  # noqa: E402
 from app.retrieval.keyword_retriever import (  # noqa: E402
     KeywordRetriever,
@@ -39,6 +43,7 @@ from app.retrieval.keyword_retriever import (  # noqa: E402
     SearchFilters,
     apply_domain_diversity,
 )
+from app.retrieval.prf import extract_prf_terms  # noqa: E402
 from app.retrieval.query_parser import parse_search_query  # noqa: E402
 from app.retrieval.semantic_retriever import SemanticRetriever  # noqa: E402
 
@@ -579,6 +584,14 @@ HELD_OUT_QRELS: list[tuple[str, dict[str, int]]] = [
         "検索エンジン",
         {"https://ja.example.org/kensaku": 3},
     ),
+    (
+        "검색 엔진",
+        {"https://ko.example.org/geomsaek": 3},
+    ),
+    (
+        "搜索引擎",
+        {"https://zh.example.org/sousuo": 3},
+    ),
 ]
 
 
@@ -746,6 +759,7 @@ def run_quality_lab() -> dict[str, object]:
                     "hybrid_rrf_reranked",
                     "hybrid_diverse",
                     "multilingual_profiles",
+                    "hybrid_prf_expanded",
                 )
             }
             with db.session() as session:
@@ -801,11 +815,28 @@ def run_quality_lab() -> dict[str, object]:
                     )
                     t8 = (time.perf_counter() - t0) * 1000.0
 
+                    t0 = time.perf_counter()
                     c9, _ = apply_domain_diversity(c8, max_per_domain=2)
+                    t9 = t8 + (time.perf_counter() - t0) * 1000.0
 
                     t0 = time.perf_counter()
                     c10 = kw_full.retrieve(session, parsed, SearchFilters())
                     t10 = (time.perf_counter() - t0) * 1000.0
+
+                    t0 = time.perf_counter()
+                    prf_terms = extract_prf_terms(qtext, c2, top_docs=3, max_terms=2)
+                    if prf_terms:
+                        expanded_q = f"{qtext} " + " OR ".join(p.term for p in prf_terms)
+                        parsed_prf = parse_search_query(expanded_q, analyzer)
+                        c11, _ = hybrid_plain.retrieve(
+                            session,
+                            parsed_query=parsed_prf,
+                            filters=SearchFilters(),
+                            mode="hybrid",
+                        )
+                    else:
+                        c11 = c7
+                    t11 = (time.perf_counter() - t0) * 1000.0
 
                     mapping = {
                         "bm25_baseline": (c1, t1),
@@ -816,8 +847,9 @@ def run_quality_lab() -> dict[str, object]:
                         "semantic_only": (c6, t6),
                         "hybrid_rrf": (c7, t7),
                         "hybrid_rrf_reranked": (c8, t8),
-                        "hybrid_diverse": (c9, t8),
+                        "hybrid_diverse": (c9, t9),
                         "multilingual_profiles": (c10, t10),
+                        "hybrid_prf_expanded": (c11, t11),
                     }
                     for name, (cands, ms) in mapping.items():
                         buckets[name].append(([c.document.url for c in cands], grades, ms))
@@ -825,6 +857,31 @@ def run_quality_lab() -> dict[str, object]:
 
         train_metrics = _eval_split(TRAIN_QRELS)
         held_out_metrics = _eval_split(HELD_OUT_QRELS)
+
+        # Clustering purity & pair-F1 sanity benchmark on duplicate/syndicated query
+        with db.session() as session:
+            cl_parsed = parse_search_query("bm25 tuning", analyzer)
+            cl_cands = kw_bm25f.retrieve(session, cl_parsed, SearchFilters())
+            _prim, cl_groups, cl_collapsed = cluster_candidates(cl_cands)
+            pred_sets: list[set[int]] = [
+                {g.primary.document.id, *(m.document.id for m in g.members)} for g in cl_groups
+            ]
+            assigned_ids = set().union(*pred_sets) if pred_sets else set()
+            for c in cl_cands:
+                if c.document.id not in assigned_ids:
+                    pred_sets.append({c.document.id})
+            gold_sets: list[set[int]] = []
+            tuning_ids = {
+                c.document.id for c in cl_cands if "alpha.example.com/tuning-" in c.document.url
+            }
+            if tuning_ids:
+                gold_sets.append(tuning_ids)
+            for c in cl_cands:
+                if c.document.id not in tuning_ids:
+                    gold_sets.append({c.document.id})
+            clustering_eval = evaluate_clustering_purity_and_pair_f1(pred_sets, gold_sets)
+            clustering_eval["collapsed_count"] = float(cl_collapsed)
+
         db.dispose()
 
         return {
@@ -832,9 +889,72 @@ def run_quality_lab() -> dict[str, object]:
             "train_queries": len(TRAIN_QRELS),
             "held_out_queries": len(HELD_OUT_QRELS),
             "indexing_docs_per_sec": docs_per_sec,
+            "clustering_eval": clustering_eval,
             "train": train_metrics,
             "held_out": held_out_metrics,
         }
+
+
+def run_beir_dataset(dataset_dir: Path) -> dict[str, object]:
+    """Optional external BEIR-style loader (corpus.jsonl, queries.jsonl, qrels/test.tsv)."""
+    corpus_file = dataset_dir / "corpus.jsonl"
+    queries_file = dataset_dir / "queries.jsonl"
+    qrels_file = dataset_dir / "qrels" / "test.tsv"
+    if not (corpus_file.is_file() and queries_file.is_file() and qrels_file.is_file()):
+        raise FileNotFoundError("Expected BEIR layout: corpus.jsonl, queries.jsonl, qrels/test.tsv")
+    docs: dict[str, tuple[str, str]] = {}
+    for line in corpus_file.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        docs[str(obj["_id"])] = (str(obj.get("title", "")), str(obj.get("text", "")))
+    queries: dict[str, str] = {}
+    for line in queries_file.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        queries[str(obj["_id"])] = str(obj.get("text", ""))
+    qrels: dict[str, dict[str, int]] = {}
+    for idx, line in enumerate(qrels_file.read_text(encoding="utf-8").splitlines()):
+        if idx == 0 and line.startswith("query-id"):
+            continue
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        qid, did, score = parts[0], parts[1], int(float(parts[2]))
+        if score > 0:
+            qrels.setdefault(qid, {})[f"https://beir.local/{did}"] = score
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db = DatabaseManager(Settings(database_url=f"sqlite:///{tmpdir}/beir.db"))
+        db.create_schema()
+        analyzer = TextAnalyzer(enable_stemming=True)
+        inv = CustomInvertedIndex(analyzer)
+        indexer = DocumentIndexer(inverted_index=inv)
+        kw = KeywordRetriever(inverted_index=inv, analyzer=analyzer)
+        with db.session() as session:
+            for did, (title, body) in docs.items():
+                html = f"<html><title>{title}</title><body><main><p>{body}</p></main></body></html>"
+                indexer.index_parsed_page(
+                    session, parse_html_document(html, base_url=f"https://beir.local/{did}")
+                )
+            rows: list[tuple[list[str], dict[str, int], float]] = []
+            for qid, grades in qrels.items():
+                qtext = queries.get(qid, "")
+                if not qtext:
+                    continue
+                t0 = time.perf_counter()
+                cands = kw.retrieve(session, parse_search_query(qtext, analyzer), SearchFilters())
+                rows.append(
+                    ([c.document.url for c in cands], grades, (time.perf_counter() - t0) * 1000.0)
+                )
+        db.dispose()
+    return {
+        "dataset_dir": str(dataset_dir),
+        "documents": len(docs),
+        "queries": len(rows),
+        "bm25f": _evaluate(rows),
+    }
 
 
 def main() -> None:
@@ -842,9 +962,18 @@ def main() -> None:
     parser.add_argument(
         "--check-regression",
         action="store_true",
-        help="Exit non-zero if held-out MRR/NDCG@10 regresses below v0.6 floors.",
+        help="Exit non-zero if held-out MRR/NDCG@10 regresses below v0.7 floors.",
+    )
+    parser.add_argument(
+        "--dataset-dir",
+        type=Path,
+        default=None,
+        help="Optional BEIR JSONL/TSV directory (corpus.jsonl, queries.jsonl, qrels/test.tsv).",
     )
     args = parser.parse_args()
+    if args.dataset_dir is not None:
+        print(json.dumps(run_beir_dataset(args.dataset_dir), indent=2, ensure_ascii=False))
+        return
     report = run_quality_lab()
     print(json.dumps(report, indent=2, ensure_ascii=False))
     if args.check_regression:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -79,6 +80,10 @@ class CrawlJob(Base):
     collection_id: Mapped[int | None] = mapped_column(
         ForeignKey("collections.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("content_sources.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -171,6 +176,9 @@ class Document(Base):
     programming_lang: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     publisher: Mapped[str | None] = mapped_column(String(255), nullable=True)
     owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    entities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    images_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    code_symbols_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     crawled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -347,6 +355,18 @@ class ContentSource(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     doc_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="idle")
+    next_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    backoff_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    etag: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_modified: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     owner_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
@@ -442,10 +462,13 @@ class BackupRecord(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     filename: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
-    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     backend: Mapped[str] = mapped_column(String(32), nullable=False, default="sqlite")
+    target_type: Mapped[str] = mapped_column(String(32), nullable=False, default="local")
+    target_uri: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    pg_format: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, index=True
     )
@@ -475,6 +498,13 @@ class ApplicationSettings(Base):
     history_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     store_search_history: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     offline_cache_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    federation_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    clustering_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    prf_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    allow_external_image_previews: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    otel_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     embeddings_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     embedding_model_name: Mapped[str] = mapped_column(
         String(255), nullable=False, default="BAAI/bge-small-en-v1.5"
@@ -524,7 +554,10 @@ class CrawlQueueItem(Base):
     """Durable SQL-backed crawl queue row compatible with SQLite and PostgreSQL."""
 
     __tablename__ = "crawl_queue_items"
-    __table_args__ = (Index("ix_crawl_queue_items_job_id", "crawl_job_id"),)
+    __table_args__ = (
+        Index("ix_crawl_queue_items_job_id", "crawl_job_id"),
+        Index("ix_crawl_queue_items_status_avail_id", "status", "available_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     crawl_job_id: Mapped[int | None] = mapped_column(
@@ -543,6 +576,33 @@ class CrawlQueueItem(Base):
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     worker_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class FederatedPeer(Base):
+    """Trusted peer self-hosted instance for opt-in signed federated search (no secrets stored)."""
+
+    __tablename__ = "federated_peers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    signing_alg: Mapped[str] = mapped_column(String(24), nullable=False, default="hmac-sha256")
+    secret_env_var: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    public_key_pem: Mapped[str | None] = mapped_column(Text, nullable=True)
+    public_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    timeout_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=2500)
+    trust_tier: Mapped[str] = mapped_column(String(24), nullable=False, default="peer")
+    last_ping_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_ping_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    last_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )

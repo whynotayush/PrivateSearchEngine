@@ -33,7 +33,12 @@ class EmbeddingGenerator:
 
     @staticmethod
     def _document_embedding_text(doc: Document) -> str:
-        parts = [doc.title.strip(), doc.meta_description.strip(), doc.main_text[:4000].strip()]
+        parts = [
+            doc.title.strip(),
+            doc.headings_text.strip(),
+            doc.meta_description.strip(),
+            doc.main_text[:4000].strip(),
+        ]
         return "\n".join(p for p in parts if p)
 
     def ensure_document_embedding(

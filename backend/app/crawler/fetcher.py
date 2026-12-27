@@ -474,7 +474,7 @@ class SafeHttpFetcher:
             response, body, _, _ = await self._fetch_following_redirects(
                 url,
                 require_html=False,
-                truncate_at=self.policy.max_response_bytes,
+                truncate_at=None,
                 accept_header="application/xml,text/xml;q=0.9,text/plain;q=0.5",
             )
             if response.status_code < 200 or response.status_code >= 300:
@@ -495,7 +495,7 @@ class SafeHttpFetcher:
             response, body, _, _ = await self._fetch_following_redirects(
                 url,
                 require_html=False,
-                truncate_at=self.policy.max_response_bytes,
+                truncate_at=None,
                 accept_header=(
                     "application/rss+xml,application/atom+xml,application/xml;q=0.9,text/xml;q=0.8"
                 ),
@@ -509,5 +509,30 @@ class SafeHttpFetcher:
             if not decoded.lstrip().startswith("<"):
                 return None
             return decoded
+        except (FetchError, httpx.HTTPError):
+            return None
+
+    async def fetch_image_bytes(
+        self, url: str, *, max_bytes: int = 2_097_152
+    ) -> tuple[bytes, str] | None:
+        """Opt-in SSRF-safe image proxy fetch (strict non-SVG raster MIME allowlist)."""
+        allowed_image_mimes = frozenset(
+            {"image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"}
+        )
+        try:
+            response, body, _, _ = await self._fetch_following_redirects(
+                url,
+                require_html=False,
+                truncate_at=None,
+                accept_header="image/png,image/jpeg,image/webp,image/gif,image/avif",
+            )
+            if response.status_code < 200 or response.status_code >= 300:
+                return None
+            if len(body) > max_bytes:
+                return None
+            mime = parse_content_type_mime(response.headers.get("content-type", ""))
+            if mime not in allowed_image_mimes:
+                return None
+            return bytes(body), mime
         except (FetchError, httpx.HTTPError):
             return None

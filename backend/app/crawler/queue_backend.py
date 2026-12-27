@@ -246,14 +246,12 @@ class PersistentSQLQueue:
         return int(res.rowcount or 0)
 
     def requeue_stale(self, *, max_age_seconds: int = 300) -> int:
-        """Return expired claimed rows back to queued status for crash recovery."""
+        """Return expired claimed rows back to queued status or DLQ poison-pill tasks."""
         now = datetime.now(UTC)
         cutoff = now - timedelta(seconds=max(1, max_age_seconds))
-        res = cast(
-            CursorResult[Any],
-            self.session.execute(
-                update(CrawlQueueItem)
-                .where(
+        stale_rows = list(
+            self.session.scalars(
+                select(CrawlQueueItem).where(
                     CrawlQueueItem.status == "claimed",
                     or_(
                         CrawlQueueItem.heartbeat_at < cutoff,
@@ -261,12 +259,31 @@ class PersistentSQLQueue:
                         & (CrawlQueueItem.updated_at < cutoff),
                     ),
                 )
-                .values(status="queued", worker_id=None, heartbeat_at=None, updated_at=now)
-                .execution_options(synchronize_session="fetch")
-            ),
+            )
         )
-        self.session.flush()
-        return int(res.rowcount or 0)
+        recovered = 0
+        for row in stale_rows:
+            attempts = int(row.attempts or 0)
+            max_attempts = max(1, int(row.max_attempts or 1))
+            if attempts >= max_attempts:
+                row.status = "dead_letter"
+                row.worker_id = None
+                row.heartbeat_at = None
+                row.error_message = (row.error_message or "Worker lease expired (max attempts)")[
+                    :500
+                ]
+                row.updated_at = now
+            else:
+                delay = compute_backoff_seconds(max(1, attempts))
+                row.status = "queued"
+                row.worker_id = None
+                row.heartbeat_at = None
+                row.available_at = now + timedelta(seconds=delay)
+                row.updated_at = now
+            recovered += 1
+        if recovered:
+            self.session.flush()
+        return recovered
 
     def list_items(self, *, status: str | None = None, limit: int = 100) -> list[CrawlQueueItem]:
         stmt = select(CrawlQueueItem).order_by(CrawlQueueItem.id.desc()).limit(min(limit, 500))
@@ -315,6 +332,7 @@ class RedisListQueue:
     ) -> None:
         self.queue_key = queue_key
         self.processing_key = f"{queue_key}:processing"
+        self.delayed_key = f"{queue_key}:delayed"
         self.dlq_key = f"{queue_key}:dlq"
         if client is not None:
             self._client: Any = client
@@ -362,9 +380,31 @@ class RedisListQueue:
         self._client.rpush(self.queue_key, payload)
         return task_id
 
-    def claim_next(self, *, worker_id: str) -> QueuedCrawlTask | None:  # noqa: ARG002
+    def close(self) -> None:
+        """Close underlying Redis connection pool if supported."""
+        if hasattr(self._client, "close"):
+            try:
+                self._client.close()
+            except Exception:
+                return None
+
+    def _promote_delayed(self) -> None:
+        """Promote backoff-delayed tasks whose scheduled time has elapsed."""
+        if not hasattr(self._client, "zrangebyscore") or not hasattr(self._client, "zrem"):
+            return
+        now_ts = datetime.now(UTC).timestamp()
+        try:
+            ready = self._client.zrangebyscore(self.delayed_key, "-inf", now_ts)
+        except Exception:
+            return
+        for raw in ready or []:
+            if self._client.zrem(self.delayed_key, raw):
+                self._client.rpush(self.queue_key, raw)
+
+    def claim_next(self, *, worker_id: str) -> QueuedCrawlTask | None:
         if not hasattr(self._client, "lmove"):
             raise RuntimeError("Redis client lacks LMOVE required for at-least-once delivery")
+        self._promote_delayed()
         raw = self._client.lmove(self.queue_key, self.processing_key, "LEFT", "RIGHT")
         if raw is None:
             return None
@@ -372,7 +412,16 @@ class RedisListQueue:
         data = json.loads(decoded)
         task_id = str(data["task_id"])
         data["attempts"] = int(data.get("attempts", 0)) + 1
-        self._inflight_payloads[task_id] = decoded
+        data["worker_id"] = worker_id[:64]
+        data["claimed_at"] = datetime.now(UTC).isoformat()
+        updated_payload = json.dumps(data)
+        # Persist updated attempt count and lease timestamp in processing list
+        if hasattr(self._client, "lrem"):
+            self._client.lrem(self.processing_key, 1, decoded)
+            self._client.rpush(self.processing_key, updated_payload)
+        else:
+            updated_payload = decoded
+        self._inflight_payloads[task_id] = updated_payload
         self._inflight_data[task_id] = data
         return QueuedCrawlTask(
             task_id=task_id,
@@ -414,7 +463,16 @@ class RedisListQueue:
         max_attempts = int(meta.get("max_attempts", 3))
         if retryable and attempts < max_attempts and "url" in meta:
             meta["last_error"] = error_message[:500]
-            self._client.rpush(self.queue_key, json.dumps(meta))
+            meta.pop("claimed_at", None)
+            meta.pop("worker_id", None)
+            payload = json.dumps(meta)
+            if hasattr(self._client, "zadd"):
+                delay = compute_backoff_seconds(attempts)
+                self._client.zadd(
+                    self.delayed_key, {payload: datetime.now(UTC).timestamp() + delay}
+                )
+            else:
+                self._client.rpush(self.queue_key, payload)
             return
         meta["error"] = error_message[:500]
         self._client.rpush(self.dlq_key, json.dumps(meta))
@@ -424,17 +482,69 @@ class RedisListQueue:
         if not hasattr(self._client, "lmove"):
             return 0
         while moved < max(1, limit):
-            raw = self._client.lmove(self.dlq_key, self.queue_key, "LEFT", "RIGHT")
+            raw = self._client.lpop(self.dlq_key) if hasattr(self._client, "lpop") else None
             if raw is None:
-                break
+                if hasattr(self._client, "lpop"):
+                    break
+                raw = self._client.lmove(self.dlq_key, self.queue_key, "LEFT", "RIGHT")
+                if raw is None:
+                    break
+                moved += 1
+                continue
+            decoded = raw if isinstance(raw, str) else raw.decode("utf-8")
+            try:
+                meta = json.loads(decoded)
+                if isinstance(meta, dict):
+                    meta["attempts"] = 0
+                    meta.pop("claimed_at", None)
+                    meta.pop("worker_id", None)
+                    decoded = json.dumps(meta)
+            except (TypeError, ValueError):
+                pass
+            self._client.rpush(self.queue_key, decoded)
             moved += 1
         return moved
 
-    def requeue_processing(self) -> int:
-        """Move all in-flight processing items back to the main queue (call on recovery sweep)."""
+    def requeue_processing(self, *, max_age_seconds: int | None = None) -> int:
+        """Move expired (or all when max_age_seconds is None) processing items back to queue."""
         moved = 0
         if not hasattr(self._client, "lmove"):
             return 0
+        if max_age_seconds is not None and hasattr(self._client, "lrange"):
+            now = datetime.now(UTC)
+            cutoff = now - timedelta(seconds=max(1, max_age_seconds))
+            for raw in list(self._client.lrange(self.processing_key, 0, -1)):
+                decoded = raw if isinstance(raw, str) else raw.decode("utf-8")
+                try:
+                    data = json.loads(decoded)
+                except (TypeError, ValueError):
+                    continue
+                claimed_raw = data.get("claimed_at")
+                if claimed_raw:
+                    try:
+                        claimed_dt = datetime.fromisoformat(str(claimed_raw))
+                        if claimed_dt.tzinfo is None:
+                            claimed_dt = claimed_dt.replace(tzinfo=UTC)
+                        if claimed_dt >= cutoff:
+                            continue
+                    except ValueError:
+                        pass
+                attempts = int(data.get("attempts", 0))
+                max_attempts = max(1, int(data.get("max_attempts", 3)))
+                if hasattr(self._client, "lrem"):
+                    self._client.lrem(self.processing_key, 1, decoded)
+                task_id = str(data.get("task_id", ""))
+                self._inflight_payloads.pop(task_id, None)
+                self._inflight_data.pop(task_id, None)
+                if attempts >= max_attempts:
+                    data["error"] = "Worker lease expired (max attempts)"
+                    self._client.rpush(self.dlq_key, json.dumps(data))
+                else:
+                    data.pop("claimed_at", None)
+                    data.pop("worker_id", None)
+                    self._client.rpush(self.queue_key, json.dumps(data))
+                moved += 1
+            return moved
         while True:
             raw = self._client.lmove(self.processing_key, self.queue_key, "RIGHT", "LEFT")
             if raw is None:
@@ -445,7 +555,13 @@ class RedisListQueue:
         return moved
 
     def pending_count(self) -> int:
-        return int(self._client.llen(self.queue_key))
+        delayed = 0
+        if hasattr(self._client, "zcard"):
+            try:
+                delayed = int(self._client.zcard(self.delayed_key))
+            except Exception:
+                delayed = 0
+        return int(self._client.llen(self.queue_key)) + delayed
 
     def processing_count(self) -> int:
         return int(self._client.llen(self.processing_key))

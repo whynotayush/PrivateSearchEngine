@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -19,6 +20,7 @@ from app.services.audit import extract_actor_token, record_audit_event
 router = APIRouter(prefix="/admin/keys", tags=["admin-auth"])
 
 ScopeName = Literal["read", "crawl", "index", "admin"]
+_OWNER_SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
 
 class ApiKeyCreateSchema(BaseModel):
@@ -62,6 +64,11 @@ def create_api_key(
     clean_owner = payload.owner_id.strip() or "default"
     if not clean_name:
         raise HTTPException(status_code=400, detail="API key name must not be blank.")
+    if not _OWNER_SLUG_RE.match(clean_owner):
+        raise HTTPException(
+            status_code=400,
+            detail="owner_id must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$.",
+        )
     if payload.expires_at is not None:
         exp_utc = (
             payload.expires_at.astimezone(UTC)
@@ -111,10 +118,17 @@ def create_api_key(
 
 
 @router.get("", response_model=list[ApiKeyInfoSchema])
-def list_api_keys(container: ContainerDep, _: AdminAuthDep) -> list[ApiKeyInfoSchema]:
+def list_api_keys(
+    container: ContainerDep,
+    _: AdminAuthDep,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> list[ApiKeyInfoSchema]:
     """List API keys (prefix, scopes, owner, status, timestamps — never hash or plaintext)."""
     with container.db.session() as session:
-        rows = list(session.scalars(select(ApiKey).order_by(ApiKey.id.desc())))
+        rows = list(
+            session.scalars(select(ApiKey).order_by(ApiKey.id.desc()).offset(offset).limit(limit))
+        )
     return [
         ApiKeyInfoSchema(
             id=r.id,
@@ -142,7 +156,11 @@ def rotate_api_key(
     """Atomically revoke an existing API key and mint a replacement with identical scopes/owner."""
     now = datetime.now(UTC)
     with container.db.session() as session:
-        old = session.get(ApiKey, key_id)
+        stmt = select(ApiKey).where(ApiKey.id == key_id)
+        bind = session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update()
+        old = session.scalar(stmt)
         if old is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -153,6 +171,17 @@ def rotate_api_key(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Cannot rotate an already revoked API key.",
             )
+        if old.expires_at is not None:
+            exp_utc = (
+                old.expires_at
+                if old.expires_at.tzinfo is not None
+                else old.expires_at.replace(tzinfo=UTC)
+            )
+            if exp_utc <= now:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Cannot rotate an expired API key; mint a new key instead.",
+                )
         old.is_active = False
         old.revoked_at = now
         scopes = json.loads(old.scopes_json or "[]")

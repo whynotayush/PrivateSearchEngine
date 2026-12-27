@@ -1,6 +1,6 @@
-/* Private Search Engine Privacy-First PWA Service Worker (v6) */
-const STATIC_CACHE = 'pse-static-v6';
-const SEARCH_CACHE = 'pse-search-v6';
+/* Private Search Engine Privacy-First PWA Service Worker (v7) */
+const STATIC_CACHE = 'pse-static-v7';
+const SEARCH_CACHE = 'pse-search-v7';
 const APP_SHELL = ['/', '/index.html', '/icon.svg', '/manifest.webmanifest'];
 const MAX_SEARCH_CACHE_ENTRIES = 50;
 const SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -21,6 +21,8 @@ const NEVER_CACHE_PREFIXES = [
   '/api/v1/collections',
   '/api/v1/sources',
   '/api/v1/ingest',
+  '/api/v1/federation',
+  '/api/v1/images/proxy',
 ];
 
 async function clearSearchCache() {
@@ -35,6 +37,12 @@ async function pruneSearchCache() {
   for (let i = 0; i < excess; i += 1) {
     await cache.delete(keys[i]);
   }
+}
+
+async function readCacheStats() {
+  const cache = await caches.open(SEARCH_CACHE);
+  const keys = await cache.keys();
+  return { cacheName: SEARCH_CACHE, entries: keys.length, enabled: offlineSearchCachingEnabled };
 }
 
 self.addEventListener('message', (event) => {
@@ -53,6 +61,18 @@ self.addEventListener('message', (event) => {
   }
   if (data.type === 'CLEAR_SEARCH_CACHE') {
     event.waitUntil(clearSearchCache());
+    return;
+  }
+  if (data.type === 'GET_CACHE_STATS') {
+    event.waitUntil(
+      readCacheStats().then((stats) => {
+        if (event.ports && event.ports[0]) {
+          event.ports[0].postMessage(stats);
+        } else if (event.source && typeof event.source.postMessage === 'function') {
+          event.source.postMessage({ type: 'CACHE_STATS', ...stats });
+        }
+      }),
+    );
   }
 });
 
@@ -82,7 +102,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache authenticated, tenant-scoped, mutating, or admin routes.
+  // Never cache authenticated, tenant-scoped, mutating, federated, or admin routes.
   if (req.headers.has('authorization') || req.headers.has('x-admin-token')) return;
   if (NEVER_CACHE_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) return;
 
@@ -90,7 +110,10 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === '/api/v1/search') {
     const isPrivate =
       url.searchParams.get('private') === 'true' || url.searchParams.get('private') === '1';
-    if (!offlineSearchCachingEnabled || isPrivate) return;
+    const isBookmarks = (url.searchParams.get('vertical') || '').toLowerCase() === 'bookmarks';
+    const isFederated =
+      url.searchParams.get('federated') === 'true' || url.searchParams.get('federated') === '1';
+    if (!offlineSearchCachingEnabled || isPrivate || isBookmarks || isFederated) return;
 
     event.respondWith(
       fetch(req)
@@ -100,7 +123,7 @@ self.addEventListener('fetch', (event) => {
           if (response.ok && !disallowStore) {
             const headers = new Headers(response.headers);
             headers.set('X-PSE-Cached-At', String(Date.now()));
-            response
+            const writePromise = response
               .clone()
               .blob()
               .then((body) =>
@@ -118,6 +141,7 @@ self.addEventListener('fetch', (event) => {
                 ),
               )
               .catch(() => undefined);
+            event.waitUntil(writePromise);
           }
           return response;
         })
@@ -163,7 +187,7 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
-            caches.open(STATIC_CACHE).then((cache) => cache.put(req, copy));
+            event.waitUntil(caches.open(STATIC_CACHE).then((cache) => cache.put(req, copy)));
           }
           return response;
         })

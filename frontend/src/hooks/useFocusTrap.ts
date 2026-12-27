@@ -13,9 +13,10 @@ export function useFocusTrap(containerRef: RefObject<HTMLElement | null>, active
       const container = containerRef.current;
       if (!container) return;
 
+      // getClientRects() works reliably inside position:fixed modals (unlike offsetParent)
       const elements = Array.from(
         container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      ).filter((el) => el.getClientRects().length > 0 || el === document.activeElement);
       if (elements.length === 0) {
         event.preventDefault();
         return;

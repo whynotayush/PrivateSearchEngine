@@ -1,0 +1,12 @@
+[package]
+name = "private-search-engine-desktop"
+version = "0.7.0"
+description = "Minimal clean-room Tauri v2 desktop wrapper for Private Search Engine"
+edition = "2021"
+rust-version = "1.78"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }

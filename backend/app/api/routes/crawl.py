@@ -9,9 +9,9 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 
-from app.api.dependencies import ContainerDep, CrawlAuthDep, CrawlServiceDep
+from app.api.dependencies import AdminAuthDep, ContainerDep, CrawlAuthDep, CrawlServiceDep
 from app.crawler.queue_backend import PersistentSQLQueue
-from app.database.models import CrawlAttempt, CrawlJob, CrawlQueueItem, WorkerHeartbeat
+from app.database.models import Collection, CrawlAttempt, CrawlJob, CrawlQueueItem, WorkerHeartbeat
 from app.database.repositories import CrawlJobRepository
 from app.schemas.api import (
     CrawlAttemptSchema,
@@ -21,9 +21,11 @@ from app.schemas.api import (
     QueueSnapshotSchema,
     WorkerHeartbeatSchema,
 )
+from app.security.auth import AuthPrincipal
 from app.security.network_safety import UnsafeTargetError, validate_url_target
 from app.security.validation import validate_domain_filter
 from app.services.audit import extract_actor_token, record_audit_event
+from app.services.source_scheduler import build_scheduler_snapshot, run_scheduler_tick
 from app.worker import build_queue_backend, enqueue_crawl_job_task
 
 router = APIRouter(prefix="/crawl/jobs", tags=["crawler"])
@@ -52,6 +54,8 @@ def _serialize_job(
         worker_id=job.worker_id,
         heartbeat_at=job.heartbeat_at,
         collection_id=job.collection_id,
+        source_id=job.source_id,
+        owner_id=job.owner_id,
         started_at=job.started_at,
         finished_at=job.finished_at,
         created_at=job.created_at,
@@ -81,7 +85,7 @@ async def create_crawl_job(
     request: Request,
     container: ContainerDep,
     crawl_service: CrawlServiceDep,
-    _: CrawlAuthDep,
+    principal: CrawlAuthDep,
 ) -> CrawlJobResponseSchema:
     """Validate seed URLs for SSRF safety and enqueue/run a durable crawl job."""
     if payload.run_immediately and payload.max_pages > 50:
@@ -126,6 +130,16 @@ async def create_crawl_job(
 
     initial_status = "pending" if payload.run_immediately else "queued"
     with container.db.session() as session:
+        if payload.collection_id is not None:
+            col = session.get(Collection, payload.collection_id)
+            if col is None:
+                raise HTTPException(status_code=404, detail="Collection not found.")
+            if (
+                container.settings.deployment_mode == "multi_user"
+                and "admin" not in principal.scopes
+                and col.owner_id != principal.owner_id
+            ):
+                raise HTTPException(status_code=403, detail="Access denied to collection.")
         job = CrawlJobRepository(session).create_job(
             seed_urls=payload.seed_urls,
             max_depth=payload.max_depth,
@@ -133,6 +147,7 @@ async def create_crawl_job(
             allowed_domains=validated_allowed,
             blocked_domains=validated_blocked,
             collection_id=payload.collection_id,
+            owner_id=principal.owner_id,
             status=initial_status,
         )
         job_id = job.id
@@ -167,16 +182,35 @@ async def create_crawl_job(
         return _serialize_job(refreshed, attempts)
 
 
+def _ensure_job_access(job: CrawlJob, principal: AuthPrincipal, deployment_mode: str) -> None:
+    if (
+        deployment_mode == "multi_user"
+        and "admin" not in principal.scopes
+        and job.owner_id is not None
+        and job.owner_id != principal.owner_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Crawl job {job.id} not found."
+        )
+
+
 @router.get("", response_model=list[CrawlJobResponseSchema])
 def list_crawl_jobs(
     container: ContainerDep,
-    _: CrawlAuthDep,
+    principal: CrawlAuthDep,
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> list[CrawlJobResponseSchema]:
     """List crawl jobs ordered newest-first."""
+    owner_filter = (
+        principal.owner_id
+        if (container.settings.deployment_mode == "multi_user" and "admin" not in principal.scopes)
+        else None
+    )
     with container.db.session() as session:
-        jobs = CrawlJobRepository(session).list_jobs(limit=limit, offset=offset)
+        jobs = CrawlJobRepository(session).list_jobs(
+            limit=limit, offset=offset, owner_id=owner_filter
+        )
         return [_serialize_job(job) for job in jobs]
 
 
@@ -184,7 +218,7 @@ def list_crawl_jobs(
 def get_crawl_job(
     job_id: int,
     container: ContainerDep,
-    _: CrawlAuthDep,
+    principal: CrawlAuthDep,
 ) -> CrawlJobResponseSchema:
     """Get crawl job status and URL attempt log."""
     with container.db.session() as session:
@@ -195,6 +229,7 @@ def get_crawl_job(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Crawl job {job_id} not found.",
             )
+        _ensure_job_access(job, principal, container.settings.deployment_mode)
         attempts = repo.list_attempts(job_id)
         return _serialize_job(job, attempts)
 
@@ -204,17 +239,20 @@ def pause_crawl_job(
     job_id: int,
     request: Request,
     container: ContainerDep,
-    _: CrawlAuthDep,
+    principal: CrawlAuthDep,
 ) -> CrawlJobResponseSchema:
     """Pause a queued or running crawl job cleanly."""
     with container.db.session() as session:
         repo = CrawlJobRepository(session)
-        job = repo.pause_job(job_id)
-        if job is None:
+        existing = repo.get_job(job_id)
+        if existing is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Crawl job {job_id} not found.",
             )
+        _ensure_job_access(existing, principal, container.settings.deployment_mode)
+        job = repo.pause_job(job_id)
+        assert job is not None
         record_audit_event(
             session,
             action="crawl_pause",
@@ -230,7 +268,7 @@ async def resume_crawl_job(
     job_id: int,
     request: Request,
     container: ContainerDep,
-    _: CrawlAuthDep,
+    principal: CrawlAuthDep,
 ) -> CrawlJobResponseSchema:
     """Resume a paused crawl job and re-enqueue it for worker execution."""
     seed_urls: list[str] = []
@@ -243,12 +281,14 @@ async def resume_crawl_job(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Crawl job {job_id} not found.",
             )
+        _ensure_job_access(existing, principal, container.settings.deployment_mode)
         was_paused = existing.status == "paused"
         job = repo.resume_job(job_id)
         assert job is not None
         if was_paused:
             has_pending = (
-                session.scalar(
+                container.settings.queue_backend != "redis"
+                and session.scalar(
                     select(CrawlQueueItem.id)
                     .where(
                         CrawlQueueItem.crawl_job_id == job_id,
@@ -284,17 +324,20 @@ def stop_crawl_job(
     job_id: int,
     request: Request,
     container: ContainerDep,
-    _: CrawlAuthDep,
+    principal: CrawlAuthDep,
 ) -> CrawlJobResponseSchema:
     """Request graceful stop/cancellation of a pending, queued, paused, or running crawl job."""
     with container.db.session() as session:
         repo = CrawlJobRepository(session)
-        job = repo.request_stop(job_id)
-        if job is None:
+        existing = repo.get_job(job_id)
+        if existing is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Crawl job {job_id} not found.",
             )
+        _ensure_job_access(existing, principal, container.settings.deployment_mode)
+        job = repo.request_stop(job_id)
+        assert job is not None
         record_audit_event(
             session,
             action="crawl_stop",
@@ -334,6 +377,8 @@ def inspect_crawl_queue(
             dead_letter = redis_q.dead_letter_count()
         except Exception as exc:
             logger.warning("Redis queue depth check failed: %s", type(exc).__name__)
+        finally:
+            redis_q.close()
 
     return QueueSnapshotSchema(
         backend=backend,
@@ -373,7 +418,10 @@ def retry_dead_letter_queue(
     """Requeue dead-lettered crawl items for retry."""
     redis_q = build_queue_backend(container)
     if redis_q is not None:
-        retried = redis_q.retry_dead_letters(limit=limit)
+        try:
+            retried = redis_q.retry_dead_letters(limit=limit)
+        finally:
+            redis_q.close()
     else:
         with container.db.session() as session:
             retried = PersistentSQLQueue(session).retry_dead_letters(limit=limit)
@@ -411,3 +459,28 @@ def list_workers(
         )
         for r in rows
     ]
+
+
+@ops_router.get("/scheduler")
+def get_scheduler_status(container: ContainerDep, _: CrawlAuthDep) -> dict[str, object]:
+    """Return autonomous recurring ContentSource scheduler status."""
+    return build_scheduler_snapshot(container)
+
+
+@ops_router.post("/scheduler/run")
+async def trigger_scheduler_tick(
+    request: Request,
+    container: ContainerDep,
+    _: AdminAuthDep,
+) -> dict[str, int]:
+    """Manually execute one lease-safe source-sync scheduler tick (admin only)."""
+    dispatched = await run_scheduler_tick(container, worker_id="admin-manual-trigger")
+    with container.db.session() as session:
+        record_audit_event(
+            session,
+            action="scheduler_run",
+            target="content_sources",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"dispatched={dispatched}",
+        )
+    return {"dispatched": dispatched}

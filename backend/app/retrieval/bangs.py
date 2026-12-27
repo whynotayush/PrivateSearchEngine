@@ -14,6 +14,7 @@ class ParsedBangs:
     sort: str | None = None
     safe_search: str | None = None
     language: str | None = None
+    vertical: str | None = None
     applied: tuple[str, ...] = ()
 
 
@@ -35,7 +36,17 @@ _SAFE_BANGS: dict[str, str] = {
     "!safeoff": "off",
     "!mod": "moderate",
 }
-_LANG_BANGS: frozenset[str] = frozenset({"en", "fr", "es", "de", "zh", "ja", "ko", "pt", "it"})
+_VERTICAL_BANGS: dict[str, str] = {
+    "!code": "code",
+    "!img": "images",
+    "!images": "images",
+    "!docs": "docs",
+    "!news": "news",
+    "!doc": "documents",
+}
+_LANG_BANGS: frozenset[str] = frozenset(
+    {"en", "fr", "es", "de", "zh", "ja", "ko", "pt", "it", "hi", "bn", "or"}
+)
 
 
 def parse_local_bangs(raw_query: str) -> ParsedBangs:
@@ -48,6 +59,7 @@ def parse_local_bangs(raw_query: str) -> ParsedBangs:
     sort: str | None = None
     safe_search: str | None = None
     language: str | None = None
+    vertical: str | None = None
     applied: list[str] = []
     remaining: list[str] = []
 
@@ -62,6 +74,9 @@ def parse_local_bangs(raw_query: str) -> ParsedBangs:
         elif low in _SAFE_BANGS and safe_search is None:
             safe_search = _SAFE_BANGS[low]
             applied.append(low)
+        elif low in _VERTICAL_BANGS and vertical is None:
+            vertical = _VERTICAL_BANGS[low]
+            applied.append(low)
         elif low.startswith("!") and low[1:] in _LANG_BANGS and language is None:
             language = low[1:]
             applied.append(low)
@@ -74,5 +89,6 @@ def parse_local_bangs(raw_query: str) -> ParsedBangs:
         sort=sort,
         safe_search=safe_search,
         language=language,
+        vertical=vertical,
         applied=tuple(applied),
     )

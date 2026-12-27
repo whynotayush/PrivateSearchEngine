@@ -90,9 +90,22 @@ class VectorStore:
         if not rows:
             return [], {}, None
 
-        doc_ids = [int(r[0]) for r in rows]
+        doc_ids: list[int] = []
+        raw_vecs: list[np.ndarray] = []
+        expected_bytes = dimensions * 4
+        for r in rows:
+            blob = bytes(r[1]) if r[1] is not None else b""
+            if len(blob) != expected_bytes:
+                continue
+            vec = np.frombuffer(blob, dtype=np.float32)
+            if not np.all(np.isfinite(vec)):
+                continue
+            doc_ids.append(int(r[0]))
+            raw_vecs.append(vec)
+        if not doc_ids:
+            return [], {}, None
         id_to_row = {doc_id: idx for idx, doc_id in enumerate(doc_ids)}
-        vectors = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
+        vectors = np.vstack(raw_vecs)
         norms = np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), np.float32(1e-12))
         normed_matrix = (vectors / norms).astype(np.float32)
 
@@ -136,7 +149,11 @@ class VectorStore:
         with self._lock:
             ann_idx = self._cached_ann
 
-        if ann_idx is not None:
+        # For small filtered candidate sets, exact dot product avoids missing valid IVF hits.
+        use_ann = ann_idx is not None and (
+            candidate_doc_ids is None or len(candidate_doc_ids) >= self.ann_threshold // 2
+        )
+        if use_ann and ann_idx is not None:
             ann_hits = ann_idx.search(
                 q_norm,
                 top_k=top_k,

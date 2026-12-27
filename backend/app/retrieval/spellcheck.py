@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-import re
-
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.database.models import VocabularyTerm
 
-_PLAIN_WORD_RE = re.compile(r"^[a-zA-Z]{3,32}$")
-_SKIP_OPERATORS = frozenset({"AND", "OR"})
+_SKIP_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
+
+def _is_spellcheck_word(token: str) -> bool:
+    return 3 <= len(token) <= 32 and token.isalpha()
 
 
 def damerau_levenshtein_distance(a: str, b: str, *, max_distance: int = 2) -> int:
@@ -50,7 +51,7 @@ def damerau_levenshtein_distance(a: str, b: str, *, max_distance: int = 2) -> in
     return dp[len_a][len_b]
 
 
-def _load_vocab_candidates(session: Session, *, limit: int = 1500) -> list[tuple[str, int]]:
+def _load_vocab_candidates(session: Session, *, limit: int = 5000) -> list[tuple[str, int]]:
     bind = session.get_bind()
     if bind is not None and bind.dialect.name == "sqlite":
         try:
@@ -101,7 +102,7 @@ def suggest_did_you_mean(session: Session, raw_query: str) -> str | None:
             or ":" in token
             or token.startswith(("-", "+", '"', "("))
             or token.endswith(('"', "*", ")"))
-            or not _PLAIN_WORD_RE.match(token)
+            or not _is_spellcheck_word(token)
         ):
             corrected_tokens.append(token)
             continue

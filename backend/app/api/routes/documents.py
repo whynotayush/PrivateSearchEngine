@@ -8,7 +8,12 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from app.api.dependencies import AdminAuthDep, ContainerDep, ReadAuthDep
 from app.database.repositories import DocumentRepository
-from app.schemas.api import DocumentDetailSchema, DocumentHeadingSchema
+from app.schemas.api import (
+    DocumentDetailSchema,
+    DocumentHeadingSchema,
+    ImageMetadataSchema,
+    KnowledgeEntitySchema,
+)
 from app.services.audit import extract_actor_token, record_audit_event
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -45,6 +50,29 @@ def get_document(
             for h in raw_headings
             if isinstance(h, dict) and "level" in h and "text" in h
         ]
+        try:
+            raw_entities = json.loads(getattr(doc, "entities_json", "[]") or "[]")
+            entities = [
+                KnowledgeEntitySchema.model_validate(e)
+                for e in raw_entities
+                if isinstance(e, dict) and e.get("name")
+            ]
+        except Exception:
+            entities = []
+        try:
+            raw_images = json.loads(getattr(doc, "images_json", "[]") or "[]")
+            images = [
+                ImageMetadataSchema.model_validate(img)
+                for img in raw_images
+                if isinstance(img, dict) and img.get("image_url")
+            ]
+        except Exception:
+            images = []
+        try:
+            raw_syms = json.loads(getattr(doc, "code_symbols_json", "[]") or "[]")
+            code_symbols = [str(s) for s in raw_syms if isinstance(s, str)]
+        except Exception:
+            code_symbols = []
         return DocumentDetailSchema(
             id=doc.id,
             url=doc.url,
@@ -70,6 +98,9 @@ def get_document(
             token_count=doc.token_count,
             is_duplicate_of_id=doc.is_duplicate_of_id,
             is_cached_extract=True,
+            entities=entities,
+            images=images,
+            code_symbols=code_symbols,
             crawled_at=doc.crawled_at,
             indexed_at=doc.indexed_at,
         )

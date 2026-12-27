@@ -69,7 +69,7 @@ def is_supported_feed_mime(mime: str) -> bool:
     return not clean or clean in _FEED_MIME_TYPES or clean.startswith("text/plain")
 
 
-def parse_feed_xml(xml_text: str, *, max_urls: int = 200) -> FeedResult:
+def parse_feed_xml(xml_text: str, *, max_urls: int = 200, base_url: str = "") -> FeedResult:
     """Parse RSS 2.0, RSS 1.0/RDF, or Atom XML safely without external entity expansion."""
     if not xml_text or not xml_text.strip():
         return FeedResult(feed_type="unknown", entry_urls=())
@@ -83,22 +83,45 @@ def parse_feed_xml(xml_text: str, *, max_urls: int = 200) -> FeedResult:
 
     root_name = etree.QName(root.tag).localname.lower()
     urls: list[str] = []
+    seen: set[str] = set()
+
+    def _add_url(raw_url: str) -> bool:
+        candidate = raw_url.strip()
+        if not candidate:
+            return False
+        if base_url and not candidate.startswith(("http://", "https://")):
+            candidate = urljoin(base_url, candidate)
+        if candidate.startswith(("http://", "https://")) and candidate not in seen:
+            seen.add(candidate)
+            urls.append(candidate)
+            return len(urls) >= max_urls
+        return False
 
     if root_name == "rss" or root_name == "rdf":
-        for node in root.xpath(".//*[local-name()='item']/*[local-name()='link']"):
-            if isinstance(node.text, str):
-                candidate = node.text.strip()
-                if candidate.startswith(("http://", "https://")):
-                    urls.append(candidate)
-                    if len(urls) >= max_urls:
-                        break
-        return FeedResult(feed_type="rss", entry_urls=tuple(dict.fromkeys(urls)))
+        for item in root.xpath(".//*[local-name()='item']"):
+            matched = False
+            for node in item.xpath("./*[local-name()='link']"):
+                if isinstance(node.text, str) and node.text.strip():
+                    matched = True
+                    if _add_url(node.text):
+                        return FeedResult(feed_type="rss", entry_urls=tuple(urls))
+                    break
+            if not matched:
+                for guid in item.xpath("./*[local-name()='guid']"):
+                    is_perm = str(guid.get("isPermaLink") or "true").strip().lower() != "false"
+                    if is_perm and isinstance(guid.text, str) and _add_url(guid.text):
+                        return FeedResult(feed_type="rss", entry_urls=tuple(urls))
+        return FeedResult(feed_type="rss", entry_urls=tuple(urls))
 
     if root_name == "feed":
         for entry in root.xpath(".//*[local-name()='entry']"):
             chosen: str | None = None
             for link in entry.xpath("./*[local-name()='link']"):
                 href = str(link.get("href") or "").strip()
+                if not href:
+                    continue
+                if base_url and not href.startswith(("http://", "https://")):
+                    href = urljoin(base_url, href)
                 rel = str(link.get("rel") or "alternate").strip().lower()
                 if not href.startswith(("http://", "https://")):
                     continue
@@ -107,10 +130,8 @@ def parse_feed_xml(xml_text: str, *, max_urls: int = 200) -> FeedResult:
                     break
                 if chosen is None:
                     chosen = href
-            if chosen is not None:
-                urls.append(chosen)
-                if len(urls) >= max_urls:
-                    break
-        return FeedResult(feed_type="atom", entry_urls=tuple(dict.fromkeys(urls)))
+            if chosen is not None and _add_url(chosen):
+                return FeedResult(feed_type="atom", entry_urls=tuple(urls))
+        return FeedResult(feed_type="atom", entry_urls=tuple(urls))
 
     return FeedResult(feed_type="unknown", entry_urls=())

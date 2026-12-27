@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, defer
 
 from app.database.models import Collection, ContentSource, Document, Domain, PageLink
+
+if TYPE_CHECKING:
+    from app.database.backends import FullTextBackend
 from app.indexing.inverted_index import CustomInvertedIndex, PostingRecord
 from app.indexing.tokenizer import TextAnalyzer
 from app.ranking.bm25 import BM25Scorer, TermScoreDetail
@@ -40,10 +45,12 @@ class SearchFilters:
     date_from: date | None = None
     date_to: date | None = None
     safe_search: str = "moderate"
-    vertical: str | None = None  # all | web | news | documents | bookmarks | docs
+    vertical: str | None = None  # all | web | news | documents | bookmarks | docs | code | images
     collection_id: int | None = None
     source_id: int | None = None
     file_type: str | None = None
+    programming_lang: str | None = None
+    symbol: str | None = None
     owner_id: str | None = None
     enforce_tenant: bool = False
 
@@ -247,6 +254,34 @@ def matches_field_operators(
     if parsed_query.author_query and parsed_query.author_query not in (doc.author or "").lower():
         return False
     if parsed_query.doc_type and (doc.doc_type or "web").lower() != parsed_query.doc_type:
+        if parsed_query.doc_type == "images":
+            if (getattr(doc, "images_json", "[]") or "[]").strip() in {"", "[]"}:
+                return False
+        elif parsed_query.doc_type == "code":
+            has_lang = bool((doc.programming_lang or "").strip())
+            has_syms = (getattr(doc, "code_symbols_json", "[]") or "[]").strip() not in {"", "[]"}
+            if not (has_lang or has_syms):
+                return False
+        else:
+            return False
+    if (
+        parsed_query.programming_lang
+        and (doc.programming_lang or "").lower() != parsed_query.programming_lang
+    ):
+        return False
+    if parsed_query.symbols:
+        raw_syms = getattr(doc, "code_symbols_json", "[]") or "[]"
+        try:
+            doc_syms = {str(s).lower() for s in json.loads(raw_syms) if isinstance(s, str)}
+        except (TypeError, json.JSONDecodeError):
+            doc_syms = set()
+        if not all(sym.lower() in doc_syms for sym in parsed_query.symbols):
+            return False
+    if (
+        parsed_query.intext_terms
+        and body_positions is not None
+        and not all(bool(body_positions.get(t)) for t in parsed_query.intext_terms)
+    ):
         return False
     if parsed_query.collection_name:
         cid = doc.collection_id
@@ -259,14 +294,20 @@ def matches_field_operators(
         if parsed_query.source_name.lower() not in sname:
             return False
     if parsed_query.before_date:
-        cutoff_b = date.fromisoformat(parsed_query.before_date)
-        doc_dt = doc.published_at or doc.crawled_at
-        if doc_dt.date() > cutoff_b:
+        try:
+            cutoff_b = date.fromisoformat(parsed_query.before_date)
+            doc_dt = doc.published_at or doc.crawled_at
+            if doc_dt.date() > cutoff_b:
+                return False
+        except ValueError:
             return False
     if parsed_query.after_date:
-        cutoff_a = date.fromisoformat(parsed_query.after_date)
-        doc_dt = doc.published_at or doc.crawled_at
-        if doc_dt.date() < cutoff_a:
+        try:
+            cutoff_a = date.fromisoformat(parsed_query.after_date)
+            doc_dt = doc.published_at or doc.crawled_at
+            if doc_dt.date() < cutoff_a:
+                return False
+        except ValueError:
             return False
     if parsed_query.near_clauses and body_positions is not None:
         for t1, t2, max_dist in parsed_query.near_clauses:
@@ -318,7 +359,13 @@ def load_filtered_documents(
     if doc_ids is not None:
         if not doc_ids:
             return {}
-        stmt = stmt.where(Document.id.in_(doc_ids))
+        id_list = sorted(doc_ids)
+        if len(id_list) <= 500:
+            stmt = stmt.where(Document.id.in_(id_list))
+        else:
+            stmt = stmt.where(
+                or_(*[Document.id.in_(id_list[i : i + 500]) for i in range(0, len(id_list), 500)])
+            )
     if filters.domain:
         domain_val = filters.domain.lower()
         stmt = stmt.where((Domain.host == domain_val) | (Domain.host.endswith(f".{domain_val}")))
@@ -337,29 +384,59 @@ def load_filtered_documents(
             | ((Document.published_at.is_(None)) & (Document.crawled_at <= end_dt))
         )
     if filters.vertical and filters.vertical != "all":
-        vertical_map = {
-            "web": "web",
-            "news": "news",
-            "documents": "document",
-            "document": "document",
-            "bookmarks": "bookmark",
-            "bookmark": "bookmark",
-            "docs": "docs",
-        }
-        mapped = vertical_map.get(filters.vertical.lower())
-        if mapped:
-            stmt = stmt.where(Document.doc_type == mapped)
+        v_low = filters.vertical.lower()
+        if v_low == "images":
+            stmt = stmt.where(Document.images_json.is_not(None), Document.images_json != "[]")
+        elif v_low == "code":
+            stmt = stmt.where(
+                or_(
+                    Document.doc_type == "code",
+                    Document.programming_lang.is_not(None),
+                    (
+                        Document.code_symbols_json.is_not(None)
+                        & (Document.code_symbols_json != "[]")
+                    ),
+                )
+            )
+        else:
+            vertical_map = {
+                "web": "web",
+                "news": "news",
+                "documents": "document",
+                "document": "document",
+                "bookmarks": "bookmark",
+                "bookmark": "bookmark",
+                "docs": "docs",
+                "code": "code",
+            }
+            mapped = vertical_map.get(v_low)
+            if mapped:
+                stmt = stmt.where(Document.doc_type == mapped)
     if filters.collection_id is not None:
         stmt = stmt.where(Document.collection_id == filters.collection_id)
     if filters.source_id is not None:
         stmt = stmt.where(Document.source_id == filters.source_id)
     if filters.file_type:
         stmt = stmt.where(Document.file_type == filters.file_type.lower().lstrip("."))
+    if filters.programming_lang:
+        stmt = stmt.where(Document.programming_lang == filters.programming_lang.lower())
     if filters.enforce_tenant and filters.owner_id:
         stmt = stmt.where(or_(Document.owner_id.is_(None), Document.owner_id == filters.owner_id))
 
     matched: dict[int, tuple[Document, str]] = {}
+    sym_filter = filters.symbol.lower().strip() if filters.symbol else ""
     for doc, host in session.execute(stmt):
+        if sym_filter:
+            try:
+                syms = {
+                    str(s).lower()
+                    for s in json.loads(getattr(doc, "code_symbols_json", "[]") or "[]")
+                    if isinstance(s, str)
+                }
+            except (TypeError, json.JSONDecodeError):
+                syms = set()
+            if sym_filter not in syms:
+                continue
         if passes_safe_search(doc, host, filters.safe_search):
             matched[doc.id] = (doc, host)
     return matched
@@ -374,10 +451,14 @@ class KeywordRetriever:
         inverted_index: CustomInvertedIndex,
         analyzer: TextAnalyzer,
         ranking_engine: RankingEngine,
+        ft_backend: FullTextBackend | None = None,
+        postgres_fts_language: str = "english",
     ) -> None:
         self.inverted_index = inverted_index
         self.analyzer = analyzer
         self.ranking_engine = ranking_engine
+        self.ft_backend = ft_backend
+        self.postgres_fts_language = postgres_fts_language
         self.bm25 = BM25Scorer(
             k1=ranking_engine.weights.bm25_k1,
             b=ranking_engine.weights.bm25_b,
@@ -407,6 +488,8 @@ class KeywordRetriever:
                 or parsed_query.collection_name
                 or parsed_query.source_name
                 or parsed_query.doc_type
+                or parsed_query.programming_lang
+                or parsed_query.symbols
                 or parsed_query.before_date
                 or parsed_query.after_date
             )
@@ -414,15 +497,17 @@ class KeywordRetriever:
         col_names: dict[int, str] | None = None
         src_names: dict[int, str] | None = None
         if parsed_query.collection_name:
-            col_names = {
-                int(cid): str(cname)
-                for cid, cname in session.execute(select(Collection.id, Collection.name))
-            }
+            c_stmt = select(Collection.id, Collection.name)
+            if filters.enforce_tenant and filters.owner_id:
+                c_stmt = c_stmt.where(
+                    or_(Collection.owner_id == filters.owner_id, Collection.is_public.is_(True))
+                )
+            col_names = {int(cid): str(cname) for cid, cname in session.execute(c_stmt)}
         if parsed_query.source_name:
-            src_names = {
-                int(sid): str(sname)
-                for sid, sname in session.execute(select(ContentSource.id, ContentSource.name))
-            }
+            s_stmt = select(ContentSource.id, ContentSource.name)
+            if filters.enforce_tenant and filters.owner_id:
+                s_stmt = s_stmt.where(ContentSource.owner_id == filters.owner_id)
+            src_names = {int(sid): str(sname) for sid, sname in session.execute(s_stmt)}
         if operator_only:
             stats = self.inverted_index.get_corpus_stats(session)
             if stats.total_documents == 0:
@@ -430,22 +515,48 @@ class KeywordRetriever:
             all_docs = load_filtered_documents(
                 session, doc_ids=None, filters=filters, include_main_text=False
             )
+            ex_offsets_op = parsed_query.excluded_phrase_offsets or tuple(
+                tuple((t, i) for i, t in enumerate(p)) for p in parsed_query.excluded_phrases
+            )
             excluded_op_ids: set[int] = set()
-            if parsed_query.must_not_terms:
+            op_neg_lookup = set(parsed_query.must_not_terms) | {
+                t for phrase in parsed_query.excluded_phrases for t in phrase
+            }
+            op_pos_by_doc: dict[int, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+            if op_neg_lookup:
                 neg_postings = self.inverted_index.lookup_postings(
                     session,
-                    exact_terms=set(parsed_query.must_not_terms),
+                    exact_terms=op_neg_lookup,
                     prefix_terms=set(),
-                    include_positions=False,
+                    include_positions=bool(ex_offsets_op),
                 )
                 for neg_term in parsed_query.must_not_terms:
                     for rec in neg_postings.get(neg_term, []):
                         excluded_op_ids.add(rec.document_id)
+                if ex_offsets_op:
+                    for t, recs in neg_postings.items():
+                        for rec in recs:
+                            op_pos_by_doc[rec.document_id][t].update(rec.positions)
             now_utc = datetime.now(UTC)
             op_results: list[RetrievedCandidate] = []
             for doc, domain_host in all_docs.values():
                 if doc.id in excluded_op_ids:
                     continue
+                if ex_offsets_op:
+                    b_pos = op_pos_by_doc.get(doc.id, {})
+                    t_pos = _positioned_list_to_map(
+                        self.analyzer.tokenize_with_raw_positions(doc.title, language=doc.language)
+                    )
+                    h_pos = _positioned_list_to_map(
+                        self.analyzer.tokenize_with_raw_positions(
+                            doc.headings_text, language=doc.language
+                        )
+                    )
+                    if any(
+                        _matches_phrase_any_field(b_pos, t_pos, h_pos, ex_p)
+                        for ex_p in ex_offsets_op
+                    ):
+                        continue
                 if not matches_field_operators(
                     doc,
                     domain_host,
@@ -489,6 +600,7 @@ class KeywordRetriever:
             or parsed_query.exact_phrases
             or parsed_query.excluded_phrases
             or parsed_query.near_clauses
+            or parsed_query.intext_terms
         )
         postings_by_term = self.inverted_index.lookup_postings(
             session,
@@ -497,6 +609,63 @@ class KeywordRetriever:
             include_positions=need_positions,
         )
         if not postings_by_term:
+            # On PostgreSQL, fall back to tsvector GIN recall when custom posting table misses
+            if self.ft_backend is not None and self.ft_backend.dialect_name == "postgresql":
+                from app.database.backends import PostgresFullTextBackend
+
+                if isinstance(self.ft_backend, PostgresFullTextBackend):
+                    pg_backend = self.ft_backend
+                else:
+                    pg_backend = None
+            else:
+                pg_backend = None
+            if pg_backend is not None:
+                try:
+                    with session.begin_nested():
+                        pg_hits = pg_backend.fts_retriever.search(
+                            session,
+                            query_text=parsed_query.normalized_query or parsed_query.raw_query,
+                            filters=filters,
+                            limit=100,
+                            fts_language=self.postgres_fts_language,
+                        )
+                    if pg_hits:
+                        pg_ids = {doc_id for doc_id, _ in pg_hits}
+                        pg_docs = load_filtered_documents(
+                            session, doc_ids=pg_ids, filters=filters, include_main_text=False
+                        )
+                        now_utc = datetime.now(UTC)
+                        out: list[RetrievedCandidate] = []
+                        for doc_id, pg_rank in pg_hits:
+                            pair = pg_docs.get(doc_id)
+                            if pair is None:
+                                continue
+                            doc, host = pair
+                            freshness = compute_freshness_score(
+                                doc.published_at, doc.crawled_at, now=now_utc
+                            )
+                            score, exp = self.ranking_engine.score_keyword_candidate(
+                                term_details=(),
+                                title_match_ratio=0.0,
+                                headings_match_ratio=0.0,
+                                exact_phrase_match=False,
+                                freshness_score=freshness,
+                                domain_matched=False,
+                                query_coverage_ratio=1.0,
+                                pagerank_score=float(doc.pagerank_score or 0.0),
+                                anchor_match_ratio=0.0,
+                            )
+                            out.append(
+                                RetrievedCandidate(
+                                    document=doc,
+                                    domain_host=host,
+                                    score=max(score, pg_rank),
+                                    explanation=exp,
+                                )
+                            )
+                        return out
+                except Exception:
+                    return []
             return []
 
         stats = self.inverted_index.get_corpus_stats(session)
@@ -577,13 +746,17 @@ class KeywordRetriever:
             ):
                 continue
             title_pos_map = (
-                _positioned_list_to_map(self.analyzer.tokenize_with_raw_positions(doc.title))
+                _positioned_list_to_map(
+                    self.analyzer.tokenize_with_raw_positions(doc.title, language=doc.language)
+                )
                 if need_positions
                 else {}
             )
             headings_pos_map = (
                 _positioned_list_to_map(
-                    self.analyzer.tokenize_with_raw_positions(doc.headings_text)
+                    self.analyzer.tokenize_with_raw_positions(
+                        doc.headings_text, language=doc.language
+                    )
                 )
                 if need_positions
                 else {}

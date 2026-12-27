@@ -158,6 +158,12 @@ def test_persistent_sql_queue_atomic_claim_and_stale_requeue() -> None:
         assert q.requeue_stale(max_age_seconds=300) == 1
         assert q.pending_count() == 2
         assert q.claimed_count() == 0
+        # v0.7.0 applies exponential backoff on stale worker recovery to prevent crash loops
+        session.refresh(row)
+        assert row.available_at is not None
+        assert row.available_at.replace(tzinfo=UTC) > datetime.now(UTC) - timedelta(seconds=1)
+        row.available_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.flush()
 
         c_again = q.claim_next(worker_id="w2")
         assert c_again is not None and c_again.task_id == t1

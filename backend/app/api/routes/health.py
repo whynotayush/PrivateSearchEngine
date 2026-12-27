@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
-from sqlalchemy import text
+from fastapi import APIRouter, HTTPException, Query, status
+from sqlalchemy import func, select, text
 
-from app.api.dependencies import ContainerDep
+from app.api.dependencies import ContainerDep, ReadAuthDep
+from app.database.models import FederatedPeer
 from app.database.postgres_schema import detect_db_dialect
 from app.database.repositories import DocumentRepository, DomainRepository
 from app.schemas.api import DomainSummarySchema, HealthResponse, StatsResponseSchema
@@ -14,17 +15,34 @@ router = APIRouter(tags=["system"])
 
 
 @router.get("/health", response_model=HealthResponse)
-def health_check(container: ContainerDep) -> HealthResponse:
+def health_check(
+    container: ContainerDep,
+    strict: bool = Query(default=False, description="Return HTTP 503 when database is degraded"),
+) -> HealthResponse:
     """Check database connectivity, indexed document count, and embedding availability."""
     db_ok = False
     doc_count = 0
+    peer_count = 0
     try:
         with container.db.session() as session:
             session.execute(text("SELECT 1"))
             db_ok = True
             doc_count = DocumentRepository(session).count_documents()
+            if container.settings.federation_enabled:
+                peer_count = int(
+                    session.scalar(
+                        select(func.count(FederatedPeer.id)).where(FederatedPeer.enabled.is_(True))
+                    )
+                    or 0
+                )
     except Exception:
         db_ok = False
+
+    if strict and not db_ok:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database connectivity check failed.",
+        )
 
     emb_status = container.model_manager.status()
     return HealthResponse(
@@ -39,11 +57,15 @@ def health_check(container: ContainerDep) -> HealthResponse:
         embeddings_enabled=emb_status.enabled,
         embeddings_available=emb_status.available,
         embedding_model=emb_status.model_name if emb_status.enabled else None,
+        scheduler_enabled=container.settings.scheduler_enabled,
+        federation_enabled=container.settings.federation_enabled,
+        otel_enabled=container.settings.otel_enabled,
+        peer_count=peer_count,
     )
 
 
 @router.get("/stats", response_model=StatsResponseSchema)
-def get_stats(container: ContainerDep) -> StatsResponseSchema:
+def get_stats(container: ContainerDep, _: ReadAuthDep) -> StatsResponseSchema:
     """Return index, corpus, domain, and embedding readiness statistics."""
     with container.db.session() as session:
         corpus_stats = container.inverted_index.get_corpus_stats(session)

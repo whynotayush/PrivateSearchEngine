@@ -26,6 +26,7 @@ from app.security.rate_limiting import (
     SlidingWindowRateLimiter,
 )
 from app.services.container import AppContainer
+from app.services.telemetry import init_telemetry, start_span
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ def create_app(
     """Create and configure a FastAPI application instance."""
     resolved_settings = settings or get_settings()
     configure_logging(resolved_settings.log_level)
+    init_telemetry(resolved_settings)
 
     container = AppContainer(
         settings=resolved_settings,
@@ -91,11 +93,13 @@ def create_app(
     app.add_middleware(
         SecurityMiddleware,
         max_body_bytes=resolved_settings.max_request_body_bytes,
+        max_upload_bytes=resolved_settings.max_upload_bytes,
         rate_limiter=rate_limiter,
         search_limit_per_min=resolved_settings.rate_limit_search_per_minute,
         admin_limit_per_min=resolved_settings.rate_limit_admin_per_minute,
         api_prefix=resolved_settings.api_prefix,
         trust_proxy_headers=resolved_settings.trust_proxy_headers,
+        trusted_proxy_hops=resolved_settings.trusted_proxy_hops,
     )
     # Register CORSMiddleware last so it executes outermost (including 413/429 & preflight)
     app.add_middleware(
@@ -103,8 +107,23 @@ def create_app(
         allow_origins=resolved_settings.allowed_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "X-Admin-Token"],
+        allow_headers=[
+            "Content-Type",
+            "Authorization",
+            "X-Admin-Token",
+            "traceparent",
+            "tracestate",
+        ],
     )
+
+    @app.middleware("http")
+    async def telemetry_and_metrics_middleware(request: Request, call_next):  # type: ignore[no-untyped-def]
+        # Zero-PII: only record HTTP method, route path (no query string!), and status class.
+        path = request.url.path
+        with start_span("http.request", {"http.method": request.method, "http.route": path}):
+            response = await call_next(request)
+            container.metrics.record_http_status(response.status_code)
+            return response
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
@@ -116,9 +135,32 @@ def create_app(
 
     app.include_router(api_router, prefix=resolved_settings.api_prefix)
 
+    @app.get("/readyz", include_in_schema=True)
+    def readyz() -> JSONResponse:
+        from sqlalchemy import text
+
+        db_ok = True
+        try:
+            with container.db.session() as session:
+                session.execute(text("SELECT 1"))
+        except Exception:
+            db_ok = False
+        code = status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE
+        return JSONResponse(status_code=code, content={"ready": db_ok, "database_ok": db_ok})
+
     @app.get("/opensearch.xml", include_in_schema=True)
     def opensearch_descriptor(request: Request) -> Response:
-        origin = xml_escape(str(request.base_url).rstrip("/"))
+        configured = resolved_settings.public_base_url.strip().rstrip("/")
+        if configured:
+            base_url = configured
+        else:
+            # Restrict reflected base_url to safe scheme/host characters to mitigate Host injection
+            raw = str(request.base_url).rstrip("/")
+            if any(ch in raw for ch in ('"', "'", "<", ">", "\\", "\r", "\n")):
+                base_url = f"http://{resolved_settings.host}:{resolved_settings.port}"
+            else:
+                base_url = raw
+        origin = xml_escape(base_url)
         xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
             '<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">'

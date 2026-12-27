@@ -187,10 +187,32 @@ SUPPORTED_LANGUAGE_PROFILES = frozenset(
 )
 
 
+_ISO3_TO_ISO2 = {
+    "eng": "en",
+    "spa": "es",
+    "fra": "fr",
+    "fre": "fr",
+    "deu": "de",
+    "ger": "de",
+    "por": "pt",
+    "ita": "it",
+    "hin": "hi",
+    "ben": "bn",
+    "ori": "or",
+    "ory": "or",
+    "jpn": "ja",
+    "kor": "ko",
+    "zho": "zh",
+    "chi": "zh",
+}
+
+
 def normalize_lang_code(language: str | None) -> str:
     if not language:
         return "en"
     primary = language.strip().lower().split("-", 1)[0].split("_", 1)[0].split(",", 1)[0].strip()
+    if primary in _ISO3_TO_ISO2:
+        return _ISO3_TO_ISO2[primary]
     return primary if len(primary) == 2 and primary.isalpha() else "en"
 
 
@@ -200,13 +222,21 @@ def detect_language_from_text(text: str) -> str | None:
     if not sample.strip():
         return None
     length = max(1, len(sample))
+    dev_n = len(_DEVANAGARI_RE.findall(sample))
+    ben_n = len(_BENGALI_RE.findall(sample))
+    odi_n = len(_ODIA_RE.findall(sample))
+    kor_n = len(_HANGUL_RE.findall(sample))
+    kana_n = len(_KANA_RE.findall(sample))
+    han_n = len(_HAN_RE.findall(sample))
+    # Kana uniquely identifies Japanese even when kanji (Han) outnumbers kana.
+    if kana_n >= 2 and ((kana_n + han_n) / length) >= 0.05:
+        return "ja"
     script_counts = [
-        ("hi", len(_DEVANAGARI_RE.findall(sample))),
-        ("bn", len(_BENGALI_RE.findall(sample))),
-        ("or", len(_ODIA_RE.findall(sample))),
-        ("ko", len(_HANGUL_RE.findall(sample))),
-        ("ja", len(_KANA_RE.findall(sample))),
-        ("zh", len(_HAN_RE.findall(sample))),
+        ("hi", dev_n),
+        ("bn", ben_n),
+        ("or", odi_n),
+        ("ko", kor_n),
+        ("zh", han_n),
     ]
     best_script, best_count = max(script_counts, key=lambda x: x[1])
     if best_count >= 3 and (best_count / length) >= 0.05:

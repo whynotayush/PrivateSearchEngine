@@ -1,30 +1,14 @@
 (() => {
-  const DEFAULT_BASE_URL = 'http://127.0.0.1:4173';
-  const api = typeof browser !== 'undefined' ? browser : chrome;
+  const { DEFAULT_BASE_URL, api, normalizeBaseUrlStrict, isLocalHost } = globalThis.pseShared;
 
   const form = document.getElementById('options-form');
   const input = document.getElementById('base-url');
   const crawlKeyInput = document.getElementById('crawl-key');
+  const defaultPrivateInput = document.getElementById('default-private');
   const testBtn = document.getElementById('test-conn');
   const clearKeyBtn = document.getElementById('clear-key');
   const warningEl = document.getElementById('options-warning');
   const statusEl = document.getElementById('options-status');
-
-  function normalizeBaseUrl(raw) {
-    const parsed = new URL(String(raw).trim());
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('Only http:// or https:// URLs are permitted.');
-    }
-    const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    return {
-      parsed,
-      normalized: `${parsed.origin}${cleanPath}`,
-    };
-  }
-
-  function isLocalHost(hostname) {
-    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
-  }
 
   function updateSecurityWarning(parsed) {
     if (parsed.protocol === 'http:' && !isLocalHost(parsed.hostname)) {
@@ -35,37 +19,53 @@
     }
   }
 
+  async function ensureHostPermission(parsed) {
+    if (isLocalHost(parsed.hostname) || !api.permissions || !api.permissions.request) {
+      return true;
+    }
+    return Boolean(await api.permissions.request({ origins: [`${parsed.origin}/*`] }));
+  }
+
   async function init() {
     try {
-      const stored = await api.storage.local.get(['pseBaseUrl', 'pseCrawlKey']);
+      const stored = await api.storage.local.get([
+        'pseBaseUrl',
+        'pseCrawlKey',
+        'pseDefaultPrivate',
+      ]);
       const value = String((stored && stored.pseBaseUrl) || DEFAULT_BASE_URL);
       input.value = value;
       crawlKeyInput.value = stored && stored.pseCrawlKey ? String(stored.pseCrawlKey) : '';
+      defaultPrivateInput.checked = Boolean(stored && stored.pseDefaultPrivate);
       try {
-        updateSecurityWarning(normalizeBaseUrl(value).parsed);
+        updateSecurityWarning(normalizeBaseUrlStrict(value).parsed);
       } catch {
         warningEl.textContent = '';
       }
     } catch {
       input.value = DEFAULT_BASE_URL;
       crawlKeyInput.value = '';
+      defaultPrivateInput.checked = false;
     }
   }
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     try {
-      const { parsed, normalized } = normalizeBaseUrl(input.value);
+      const { parsed, normalized } = normalizeBaseUrlStrict(input.value);
       updateSecurityWarning(parsed);
-      if (!isLocalHost(parsed.hostname) && api.permissions && api.permissions.request) {
-        const granted = await api.permissions.request({ origins: [`${parsed.origin}/*`] });
-        if (!granted) {
-          statusEl.textContent = `Host permission denied for ${parsed.origin}.`;
-          return;
-        }
+      const granted = await ensureHostPermission(parsed);
+      if (!granted) {
+        statusEl.textContent = `Host permission denied for ${parsed.origin}.`;
+        return;
       }
       const crawlKey = crawlKeyInput.value.trim();
-      await api.storage.local.set({ pseBaseUrl: normalized, pseCrawlKey: crawlKey });
+      const defaultPrivate = Boolean(defaultPrivateInput.checked);
+      await api.storage.local.set({
+        pseBaseUrl: normalized,
+        pseCrawlKey: crawlKey,
+        pseDefaultPrivate: defaultPrivate,
+      });
       input.value = normalized;
       statusEl.textContent = crawlKey
         ? `Saved ${normalized} with scoped crawl key (never use an admin key).`
@@ -78,8 +78,13 @@
   testBtn.addEventListener('click', async () => {
     statusEl.textContent = 'Testing connection…';
     try {
-      const { parsed, normalized } = normalizeBaseUrl(input.value);
+      const { parsed, normalized } = normalizeBaseUrlStrict(input.value);
       updateSecurityWarning(parsed);
+      const granted = await ensureHostPermission(parsed);
+      if (!granted) {
+        statusEl.textContent = `Host permission denied for ${parsed.origin}.`;
+        return;
+      }
       const resp = await fetch(`${normalized}/api/v1/health`);
       if (!resp.ok) {
         statusEl.textContent = `Instance replied HTTP ${resp.status}.`;
@@ -87,7 +92,7 @@
       }
       const data = await resp.json();
       statusEl.textContent = data.database_ok
-        ? `Connected: v${data.version} · ${data.indexed_documents} indexed docs (${data.deployment_mode || 'local'}).`
+        ? `Connected: v${data.version} · ${data.indexed_documents} docs · db=${data.database_dialect || 'sqlite'} · queue=${data.queue_backend || 'sqlite'} · mode=${data.deployment_mode || 'local'} · fed=${Boolean(data.federation_enabled)}.`
         : 'Connected, but database reported degraded status.';
     } catch {
       statusEl.textContent = 'Connection failed. Check URL, CORS, and host permission.';

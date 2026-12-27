@@ -1,22 +1,12 @@
 /* Clean-room cross-browser MV3 background worker (Firefox 121+ & Chromium 121+) */
+if (typeof globalThis.pseShared === 'undefined' && typeof importScripts === 'function') {
+  importScripts('shared.js');
+}
+
 (() => {
-  const DEFAULT_BASE_URL = 'http://127.0.0.1:4173';
-  const api = typeof browser !== 'undefined' ? browser : chrome;
+  const { api, readConfig } = globalThis.pseShared;
   const MENU_SEARCH_ID = 'pse-search-selection';
   const MENU_QUEUE_ID = 'pse-queue-crawl';
-
-  function sanitizeBaseUrl(raw) {
-    try {
-      const parsed = new URL(String(raw || DEFAULT_BASE_URL).trim());
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return DEFAULT_BASE_URL;
-      }
-      const cleanPath = parsed.pathname.replace(/\/+$/, '');
-      return `${parsed.origin}${cleanPath}`;
-    } catch {
-      return DEFAULT_BASE_URL;
-    }
-  }
 
   function setStatusBadge(text, color) {
     if (!api.action || !api.action.setBadgeText) return;
@@ -34,18 +24,6 @@
       }, 4000);
     } catch {
       // Badge updates optional in restricted contexts
-    }
-  }
-
-  async function readConfig() {
-    try {
-      const stored = await api.storage.local.get(['pseBaseUrl', 'pseCrawlKey']);
-      return {
-        baseUrl: sanitizeBaseUrl(stored && stored.pseBaseUrl),
-        crawlKey: stored && stored.pseCrawlKey ? String(stored.pseCrawlKey).trim() : '',
-      };
-    } catch {
-      return { baseUrl: DEFAULT_BASE_URL, crawlKey: '' };
     }
   }
 
@@ -70,14 +48,10 @@
   }
 
   if (api.runtime && api.runtime.onInstalled) {
-    api.runtime.onInstalled.addListener(() => {
-      registerMenus();
-    });
+    api.runtime.onInstalled.addListener(() => registerMenus());
   }
   if (api.runtime && api.runtime.onStartup) {
-    api.runtime.onStartup.addListener(() => {
-      registerMenus();
-    });
+    api.runtime.onStartup.addListener(() => registerMenus());
   }
 
   if (api.omnibox && api.omnibox.onInputEntered) {

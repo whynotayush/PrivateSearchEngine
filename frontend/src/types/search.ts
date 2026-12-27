@@ -1,5 +1,6 @@
 export type SearchMode = 'keyword' | 'semantic' | 'hybrid';
-export type SearchVertical = 'all' | 'web' | 'news' | 'documents' | 'bookmarks' | 'docs';
+export type SearchVertical =
+  'all' | 'web' | 'news' | 'documents' | 'bookmarks' | 'docs' | 'images' | 'code';
 export type SortOrder = 'relevance' | 'date';
 export type SafeSearchMode = 'off' | 'moderate' | 'strict';
 export type RerankerMode = 'none' | 'proximity' | 'onnx_cross_encoder';
@@ -43,6 +44,49 @@ export interface RankingExplanation {
   signals_summary: string[];
 }
 
+export interface KnowledgeFact {
+  label: string;
+  value: string;
+}
+
+export interface KnowledgeEntity {
+  entity_type: string;
+  name: string;
+  description: string;
+  source_url: string;
+  source_domain: string;
+  source_format: string;
+  facts: KnowledgeFact[];
+  same_as: string[];
+  image_url: string | null;
+  document_id: number | null;
+}
+
+export interface ImageMetadata {
+  image_url: string;
+  proxy_url: string | null;
+  alt_text: string;
+  mime_type: string | null;
+  width: number | null;
+  height: number | null;
+  license: string | null;
+  source_page_url: string;
+  source_domain: string;
+}
+
+export interface CodeSnippet {
+  programming_lang: string | null;
+  symbols: string[];
+  snippet: string;
+  line_count: number;
+}
+
+export interface PrfSuggestion {
+  term: string;
+  weight: number;
+  source: string;
+}
+
 export interface SearchResultItem {
   document_id: number;
   url: string;
@@ -66,6 +110,19 @@ export interface SearchResultItem {
   word_count: number;
   score: number;
   explanation: RankingExplanation | null;
+  image_meta?: ImageMetadata | null;
+  code_meta?: CodeSnippet | null;
+  cluster_id?: string | null;
+  cluster_members?: SearchResultItem[];
+  federated_peer?: string | null;
+}
+
+export interface ResultCluster {
+  cluster_id: string;
+  topic_label: string;
+  primary_document_id: number;
+  member_count: number;
+  members: SearchResultItem[];
 }
 
 export interface FacetBucket {
@@ -76,6 +133,7 @@ export interface FacetBucket {
 export interface SearchFacets {
   domains: FacetBucket[];
   languages: FacetBucket[];
+  programming_langs?: FacetBucket[];
 }
 
 export interface InstantAnswer {
@@ -101,7 +159,14 @@ export interface SearchResponse {
   duration_ms: number;
   did_you_mean?: string | null;
   instant_answer?: InstantAnswer | null;
+  knowledge_card?: KnowledgeEntity | null;
   related_queries?: string[];
+  prf_terms?: PrfSuggestion[];
+  clusters?: ResultCluster[];
+  clustered_count?: number;
+  federated_used?: boolean;
+  federated_peers_queried?: number;
+  federated_peers_failed?: number;
   facets?: SearchFacets;
   results: SearchResultItem[];
 }
@@ -141,6 +206,9 @@ export interface DocumentDetail {
   token_count: number;
   is_duplicate_of_id: number | null;
   is_cached_extract?: boolean;
+  entities?: KnowledgeEntity[];
+  images?: ImageMetadata[];
+  code_symbols?: string[];
   crawled_at: string;
   indexed_at: string | null;
 }
@@ -157,6 +225,10 @@ export interface HealthResponse {
   embeddings_enabled: boolean;
   embeddings_available: boolean;
   embedding_model: string | null;
+  scheduler_enabled?: boolean;
+  federation_enabled?: boolean;
+  otel_enabled?: boolean;
+  peer_count?: number;
 }
 
 export interface StatsResponse {
@@ -194,6 +266,12 @@ export interface ApplicationSettings {
   history_retention_days: number;
   store_search_history?: boolean;
   offline_cache_enabled?: boolean;
+  federation_enabled?: boolean;
+  clustering_enabled?: boolean;
+  prf_enabled?: boolean;
+  allow_external_image_previews?: boolean;
+  otel_enabled?: boolean;
+  backup_backend?: string;
   embeddings_enabled: boolean;
   embeddings_available: boolean;
   embedding_model_name: string;
@@ -240,6 +318,8 @@ export interface CrawlJob {
   worker_id?: string | null;
   heartbeat_at?: string | null;
   collection_id?: number | null;
+  source_id?: number | null;
+  owner_id?: string | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -271,8 +351,19 @@ export interface BackupResponse {
   size_bytes: number;
   sha256: string;
   verified?: boolean;
+  backend?: string;
+  target_type?: string;
+  target_uri?: string;
   integrity_note?: string;
   created_at: string;
+}
+
+export interface BackupRestoreResponse {
+  staged_path: string;
+  source_filename: string;
+  sha256: string;
+  integrity_ok: boolean;
+  message: string;
 }
 
 export interface QueueItem {
@@ -285,6 +376,10 @@ export interface QueueItem {
   max_attempts: number;
   worker_id: string | null;
   last_error: string | null;
+  available_at?: string | null;
+  claimed_at?: string | null;
+  heartbeat_at?: string | null;
+  finished_at?: string | null;
   created_at: string;
 }
 
@@ -304,6 +399,63 @@ export interface WorkerHeartbeat {
   active_jobs: number;
   status: string;
   last_heartbeat_at: string;
+}
+
+export interface SchedulerSourceRow {
+  source_id: number;
+  name: string;
+  source_type: string;
+  enabled: boolean;
+  schedule_minutes: number;
+  last_synced_at: string | null;
+  next_run_at: string | null;
+  last_status: string;
+  last_error: string | null;
+  due: boolean;
+}
+
+export interface SchedulerSnapshot {
+  enabled: boolean;
+  running: boolean;
+  poll_interval_seconds: number;
+  last_tick_at: string | null;
+  next_tick_at: string | null;
+  due_count: number;
+  sources: SchedulerSourceRow[];
+}
+
+export interface FederationPeer {
+  id: number;
+  name: string;
+  base_url: string;
+  enabled: boolean;
+  signing_alg: 'hmac-sha256' | 'ed25519';
+  secret_env_var: string | null;
+  public_key_fingerprint: string | null;
+  timeout_ms: number;
+  trust_tier: string;
+  last_ping_at: string | null;
+  last_ping_ok: boolean | null;
+  last_latency_ms: number | null;
+  last_error: string | null;
+}
+
+export interface FederationPingResponse {
+  peer_id: number;
+  ok: boolean;
+  status_code: number | null;
+  latency_ms: number | null;
+  remote_version: string | null;
+  signature_valid: boolean | null;
+  error: string | null;
+}
+
+export interface TelemetrySnapshot {
+  otel_enabled: boolean;
+  service_name: string;
+  exporter_configured: boolean;
+  active_trace_id?: string | null;
+  corpus_revision?: string;
 }
 
 export interface CollectionItem {
@@ -400,6 +552,8 @@ export interface SearchQueryParams {
   collection_id?: number;
   source_id?: number;
   file_type?: string;
+  programming_lang?: string;
+  symbol?: string;
   page?: number;
   page_size?: number;
   domain?: string;
@@ -409,6 +563,9 @@ export interface SearchQueryParams {
   sort?: SortOrder;
   safe_search?: SafeSearchMode;
   max_per_domain?: number;
+  cluster_duplicates?: boolean;
+  enable_prf?: boolean;
+  federated?: boolean;
   explain?: boolean;
   private_mode?: boolean;
 }

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.database.postgres_schema import build_pgvector_query_sql
-from app.retrieval.keyword_retriever import SearchFilters
+
+if TYPE_CHECKING:
+    from app.retrieval.keyword_retriever import SearchFilters
 
 
 def format_pgvector_literal(vector: Sequence[float]) -> str:

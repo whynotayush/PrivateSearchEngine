@@ -5,7 +5,27 @@ from __future__ import annotations
 import hashlib
 import re
 
-_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_TOKEN_RE = re.compile(r"(?:[^\W_]|[\u0900-\u0d7f])+", re.UNICODE)
+_CJK_RUN_RE = re.compile(
+    r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+",
+    re.UNICODE,
+)
+
+
+def _extract_dedup_tokens(text: str) -> list[str]:
+    """Extract word tokens plus CJK bigrams so spaceless CJK documents hash reliably."""
+    out: list[str] = []
+    for tok in _TOKEN_RE.findall(text.lower()):
+        if _CJK_RUN_RE.search(tok):
+            for match in _CJK_RUN_RE.finditer(tok):
+                run = match.group(0)
+                if len(run) == 1:
+                    out.append(run)
+                else:
+                    out.extend(run[i : i + 2] for i in range(len(run) - 1))
+        else:
+            out.append(tok)
+    return out
 
 
 def compute_content_hash(text: str) -> str:
@@ -25,7 +45,7 @@ def compute_simhash(text: str, *, ngram_size: int = 2) -> str:
     Uses word n-gram shingles weighted equally so near-identical documents produce
     small Hamming distances while distinct documents produce ~32-bit distances.
     """
-    tokens = _TOKEN_RE.findall(text.lower())
+    tokens = _extract_dedup_tokens(text)
     if not tokens:
         return "0" * 16
 

@@ -10,25 +10,34 @@ from datetime import UTC, date, datetime
 
 from sqlalchemy import select
 
-from app.database.models import Document
+from app.database.models import Collection, ContentSource, Document
 from app.database.repositories import HistoryRepository, SettingsRepository
 from app.parser.html_parser import parse_html_document
 from app.ranking.pagerank import rebuild_link_graph_and_pagerank
 from app.retrieval.bangs import parse_local_bangs
+from app.retrieval.clustering import CandidateCluster, cluster_candidates
 from app.retrieval.instant_answers import compute_instant_answer
 from app.retrieval.keyword_retriever import (
     RetrievedCandidate,
     SearchFilters,
     apply_domain_diversity,
 )
+from app.retrieval.knowledge_cards import select_knowledge_card
+from app.retrieval.prf import extract_prf_terms
 from app.retrieval.query_expansion import extract_related_terms
 from app.retrieval.query_parser import parse_search_query
 from app.retrieval.snippets import build_highlighted_segments, build_highlighted_snippet
 from app.retrieval.spellcheck import suggest_did_you_mean
 from app.schemas.api import (
+    CodeSnippetSchema,
     FacetBucketSchema,
+    ImageMetadataSchema,
     InstantAnswerSchema,
+    KnowledgeEntitySchema,
+    KnowledgeFactSchema,
+    PrfSuggestionSchema,
     RankingExplanationSchema,
+    ResultClusterSchema,
     SearchFacetsSchema,
     SearchResponseSchema,
     SearchResultItemSchema,
@@ -66,6 +75,8 @@ class SearchService:
         collection_id: int | None = None,
         source_id: int | None = None,
         file_type: str | None = None,
+        programming_lang: str | None = None,
+        symbol: str | None = None,
         page: int = 1,
         page_size: int | None = None,
         domain: str | None = None,
@@ -75,12 +86,16 @@ class SearchService:
         sort: str | None = None,
         safe_search: str | None = None,
         max_per_domain: int = 0,
+        cluster_duplicates: bool = True,
+        enable_prf: bool = False,
         explain: bool = True,
         private_mode: bool = False,
         owner_id: str = "default",
         enforce_tenant: bool = False,
     ) -> SearchResponseSchema:
         """Execute a search request and return paginated, ranked results with safe snippets."""
+        import json
+
         started = time.perf_counter()
         validate_date_range(date_from, date_to)
 
@@ -90,27 +105,45 @@ class SearchService:
         resolved_sort = sort if sort is not None else (bangs.sort or "relevance")
         safe_search = safe_search or bangs.safe_search
         language = language or bangs.language
-        effective_vertical = (vertical or "all").lower().strip()
+        effective_vertical = (
+            (vertical if (vertical and vertical != "all") else (bangs.vertical or "all"))
+            .lower()
+            .strip()
+        )
 
         parsed = parse_search_query(effective_q, self.container.analyzer)
         effective_domain = validate_domain_filter(domain) or parsed.inline_domain
         effective_lang = validate_language_filter(language) or parsed.inline_language
         inline_ft = parsed.file_types[0] if parsed.file_types else ""
         effective_file_type = (file_type or inline_ft).lower().lstrip(".") or None
+        effective_prog_lang = (programming_lang or parsed.programming_lang or "").lower() or None
+        raw_sym = symbol or (parsed.symbols[0] if parsed.symbols else "") or ""
+        effective_symbol = raw_sym.strip() or None
 
         with self.container.db.session() as session:
+            if enforce_tenant and collection_id is not None:
+                col = session.get(Collection, collection_id)
+                if col is None or (col.owner_id != owner_id and not col.is_public):
+                    raise ValueError("Collection not found or access denied.")
+            if enforce_tenant and source_id is not None:
+                src = session.get(ContentSource, source_id)
+                if src is None or src.owner_id != owner_id:
+                    raise ValueError("Source not found or access denied.")
             app_settings = SettingsRepository(session).get_or_create(self.container.settings)
             requested_mode = (mode or app_settings.default_search_mode).lower()
             resolved_page_size = min(
                 page_size or app_settings.default_page_size, app_settings.max_page_size
             )
             resolved_safe_search = safe_search or app_settings.safe_search_mode
+            use_clustering = bool(cluster_duplicates and app_settings.clustering_enabled)
+            use_prf = bool(enable_prf or app_settings.prf_enabled)
 
             ranking_sig = (
                 f"{app_settings.bm25_k1}:{app_settings.bm25_b}:{app_settings.rrf_k}:"
                 f"{app_settings.keyword_weight}:{app_settings.semantic_weight}:"
                 f"{app_settings.freshness_weight}:{app_settings.pagerank_weight}:"
-                f"{app_settings.anchor_weight}:{app_settings.reranker_mode}:{app_settings.reranker_top_k}"
+                f"{app_settings.anchor_weight}:{app_settings.reranker_mode}:{app_settings.reranker_top_k}:"
+                f"{int(use_clustering)}:{int(use_prf)}:{int(self.container.settings.enable_stemming)}"
             )
             cache_key = ""
             if not private_mode:
@@ -130,11 +163,17 @@ class SearchService:
                         "cid": collection_id,
                         "sid": source_id,
                         "ft": effective_file_type,
+                        "pl": effective_prog_lang,
+                        "sym": effective_symbol,
                     },
                     ranking_signature=ranking_sig,
-                    model_version=app_settings.embedding_model_name
-                    if app_settings.embeddings_enabled
-                    else "none",
+                    model_version=(
+                        f"{self.container.settings.embedding_provider}:"
+                        f"{app_settings.embedding_model_name}:"
+                        f"{self.container.settings.embedding_model_version}"
+                        if app_settings.embeddings_enabled
+                        else "none"
+                    ),
                     page=page,
                     page_size=resolved_page_size,
                     max_per_domain=max_per_domain,
@@ -158,6 +197,8 @@ class SearchService:
                 collection_id=collection_id,
                 source_id=source_id,
                 file_type=effective_file_type,
+                programming_lang=effective_prog_lang,
+                symbol=effective_symbol,
                 owner_id=owner_id,
                 enforce_tenant=enforce_tenant,
             )
@@ -188,6 +229,9 @@ class SearchService:
 
             domain_counts = Counter(c.domain_host for c in candidates if c.domain_host)
             lang_counts = Counter(c.document.language for c in candidates if c.document.language)
+            prog_counts = Counter(
+                c.document.programming_lang for c in candidates if c.document.programming_lang
+            )
             facets = SearchFacetsSchema(
                 domains=[
                     FacetBucketSchema(value=dom, count=cnt)
@@ -197,14 +241,29 @@ class SearchService:
                     FacetBucketSchema(value=lang, count=cnt)
                     for lang, cnt in sorted(lang_counts.items(), key=lambda x: (-x[1], x[0]))[:10]
                 ],
+                programming_langs=[
+                    FacetBucketSchema(value=pl, count=cnt)
+                    for pl, cnt in sorted(prog_counts.items(), key=lambda x: (-x[1], x[0]))[:10]
+                ],
             )
             candidates, collapsed_count = apply_domain_diversity(
                 candidates, max_per_domain=max_per_domain
             )
+            raw_clusters: list[CandidateCluster] = []
+            clustered_count = 0
+            cluster_by_primary_id: dict[int, tuple[str, list[RetrievedCandidate], str]] = {}
+            if use_clustering and len(candidates) > 1:
+                candidates, raw_clusters, clustered_count = cluster_candidates(candidates)
+                for cl in raw_clusters:
+                    cluster_by_primary_id[cl.primary.document.id] = (
+                        cl.cluster_id,
+                        list(cl.members),
+                        cl.topic_label,
+                    )
             total_results = len(candidates)
             did_you_mean = (
                 suggest_did_you_mean(session, parsed.raw_query)
-                if total_results == 0 and parsed.raw_query
+                if total_results <= 3 and parsed.raw_query
                 else None
             )
             related_queries = (
@@ -216,9 +275,39 @@ class SearchService:
                     query_terms=set(parsed.all_positive_terms),
                     analyzer=self.container.analyzer,
                     limit=5,
+                    language=effective_lang,
                 )
                 if total_results > 0 and page == 1
                 else []
+            )
+            prf_items = (
+                [
+                    PrfSuggestionSchema(term=pt.term, weight=pt.weight, source=pt.source)
+                    for pt in extract_prf_terms(parsed.raw_query, candidates)
+                ]
+                if use_prf and total_results > 0 and page == 1
+                else []
+            )
+            raw_kc = (
+                select_knowledge_card(parsed.raw_query, candidates)
+                if page == 1 and total_results > 0
+                else None
+            )
+            knowledge_card = (
+                KnowledgeEntitySchema(
+                    entity_type=raw_kc.entity_type,
+                    name=raw_kc.name,
+                    description=raw_kc.description,
+                    source_url=raw_kc.source_url,
+                    source_domain=raw_kc.source_domain,
+                    source_format=raw_kc.source_format,
+                    facts=[KnowledgeFactSchema(label=lbl, value=val) for lbl, val in raw_kc.facts],
+                    same_as=list(raw_kc.same_as),
+                    image_url=raw_kc.image_url,
+                    document_id=raw_kc.document_id,
+                )
+                if raw_kc is not None
+                else None
             )
             total_pages = (
                 max(1, math.ceil(total_results / resolved_page_size)) if total_results else 0
@@ -236,21 +325,77 @@ class SearchService:
                     main_texts[int(doc_id_val)] = str(text_val or "")
 
             highlight_terms = set(parsed.all_positive_terms)
-            results: list[SearchResultItemSchema] = []
-            for cand in page_slice:
+
+            def _build_result_item(
+                cand: RetrievedCandidate, *, include_cluster: bool = True
+            ) -> SearchResultItemSchema:
                 doc = cand.document
+                body_text = main_texts.get(doc.id, "")
                 title_segs = build_highlighted_segments(
                     doc.title or doc.url,
                     highlight_terms=highlight_terms,
                     prefix_terms=parsed.prefix_terms,
                     analyzer=self.container.analyzer,
+                    language=doc.language,
                 )
                 snippet_segs = build_highlighted_snippet(
-                    main_texts.get(doc.id, ""),
+                    body_text,
                     doc.meta_description,
                     highlight_terms=highlight_terms,
                     prefix_terms=parsed.prefix_terms,
                     analyzer=self.container.analyzer,
+                    language=doc.language,
+                )
+                image_meta: ImageMetadataSchema | None = None
+                try:
+                    raw_imgs = json.loads(getattr(doc, "images_json", "[]") or "[]")
+                    if isinstance(raw_imgs, list) and raw_imgs and isinstance(raw_imgs[0], dict):
+                        first_img = raw_imgs[0]
+                        img_url = str(first_img.get("image_url") or "")
+                        if img_url:
+                            proxy_url = (
+                                f"{self.container.settings.api_prefix}/images/proxy?url={img_url}"
+                                if self.container.settings.allow_image_proxy
+                                else None
+                            )
+                            image_meta = ImageMetadataSchema(
+                                image_url=img_url,
+                                proxy_url=proxy_url,
+                                alt_text=str(first_img.get("alt_text") or ""),
+                                mime_type=(
+                                    str(first_img["mime_type"])
+                                    if first_img.get("mime_type")
+                                    else None
+                                ),
+                                width=first_img.get("width"),
+                                height=first_img.get("height"),
+                                license=(
+                                    str(first_img["license"]) if first_img.get("license") else None
+                                ),
+                                source_page_url=doc.url,
+                                source_domain=cand.domain_host,
+                            )
+                except Exception:
+                    image_meta = None
+                code_meta: CodeSnippetSchema | None = None
+                try:
+                    raw_syms = json.loads(getattr(doc, "code_symbols_json", "[]") or "[]")
+                    syms = [str(s) for s in raw_syms if isinstance(s, str)]
+                except Exception:
+                    syms = []
+                if doc.doc_type in {"code", "docs"} or syms or doc.programming_lang:
+                    excerpt_lines = body_text.splitlines()[:18]
+                    code_meta = CodeSnippetSchema(
+                        programming_lang=doc.programming_lang,
+                        symbols=syms[:16],
+                        snippet="\n".join(excerpt_lines)[:1200],
+                        line_count=len(body_text.splitlines()) if body_text else 0,
+                    )
+                cl_info = cluster_by_primary_id.get(doc.id) if include_cluster else None
+                cl_members = (
+                    [_build_result_item(m, include_cluster=False) for m in cl_info[1]]
+                    if cl_info
+                    else []
                 )
                 exp = cand.explanation
                 exp_schema = (
@@ -291,38 +436,53 @@ class SearchService:
                     if explain
                     else None
                 )
-                results.append(
-                    SearchResultItemSchema(
-                        document_id=doc.id,
-                        url=doc.url,
-                        normalized_url=doc.normalized_url,
-                        canonical_url=doc.canonical_url,
-                        domain=cand.domain_host,
-                        title=doc.title or doc.url,
-                        title_segments=[
-                            SnippetSegmentSchema(text=s.text, highlighted=s.highlighted)
-                            for s in title_segs
-                        ],
-                        snippet_segments=[
-                            SnippetSegmentSchema(text=s.text, highlighted=s.highlighted)
-                            for s in snippet_segs
-                        ],
-                        meta_description=doc.meta_description,
-                        language=doc.language,
-                        author=doc.author,
-                        publisher=doc.publisher,
-                        doc_type=doc.doc_type or "web",
-                        file_type=doc.file_type,
-                        programming_lang=doc.programming_lang,
-                        source_id=doc.source_id,
-                        collection_id=doc.collection_id,
-                        published_at=doc.published_at,
-                        crawled_at=doc.crawled_at,
-                        word_count=doc.word_count,
-                        score=cand.score,
-                        explanation=exp_schema,
-                    )
+                return SearchResultItemSchema(
+                    document_id=doc.id,
+                    url=doc.url,
+                    normalized_url=doc.normalized_url,
+                    canonical_url=doc.canonical_url,
+                    domain=cand.domain_host,
+                    title=doc.title or doc.url,
+                    title_segments=[
+                        SnippetSegmentSchema(text=s.text, highlighted=s.highlighted)
+                        for s in title_segs
+                    ],
+                    snippet_segments=[
+                        SnippetSegmentSchema(text=s.text, highlighted=s.highlighted)
+                        for s in snippet_segs
+                    ],
+                    meta_description=doc.meta_description,
+                    language=doc.language,
+                    author=doc.author,
+                    publisher=doc.publisher,
+                    doc_type=doc.doc_type or "web",
+                    file_type=doc.file_type,
+                    programming_lang=doc.programming_lang,
+                    source_id=doc.source_id,
+                    collection_id=doc.collection_id,
+                    published_at=doc.published_at,
+                    crawled_at=doc.crawled_at,
+                    word_count=doc.word_count,
+                    score=cand.score,
+                    explanation=exp_schema,
+                    image_meta=image_meta,
+                    code_meta=code_meta,
+                    cluster_id=cl_info[0] if cl_info else None,
+                    cluster_members=cl_members,
                 )
+
+            results: list[SearchResultItemSchema] = [_build_result_item(c) for c in page_slice]
+            cluster_schemas = [
+                ResultClusterSchema(
+                    cluster_id=cl.cluster_id,
+                    topic_label=cl.topic_label,
+                    primary_document_id=cl.primary.document.id,
+                    member_count=len(cl.members),
+                    members=[_build_result_item(m, include_cluster=False) for m in cl.members],
+                )
+                for cl in raw_clusters
+                if any(c.document.id == cl.primary.document.id for c in page_slice)
+            ]
 
             duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
             self.container.metrics.record_search(effective_mode, duration_ms)
@@ -376,13 +536,106 @@ class SearchService:
             duration_ms=duration_ms,
             did_you_mean=did_you_mean,
             instant_answer=instant_answer,
+            knowledge_card=knowledge_card,
             related_queries=related_queries,
+            prf_terms=prf_items,
+            clusters=cluster_schemas,
+            clustered_count=clustered_count,
             facets=facets,
             results=results,
         )
         if not private_mode and cache_key:
             self.container.query_cache.set(cache_key, response)
         return response
+
+    async def merge_federated_results(
+        self,
+        local_response: SearchResponseSchema,
+        *,
+        q: str,
+        mode: str,
+        vertical: str,
+    ) -> SearchResponseSchema:
+        """Query enabled trusted peers and fuse results via Reciprocal Rank Fusion."""
+        from app.database.models import FederatedPeer
+        from app.federation.client import PeerQueryTarget, fanout_federated_query
+
+        with self.container.db.session() as session:
+            peers = list(
+                session.scalars(
+                    select(FederatedPeer)
+                    .where(FederatedPeer.enabled.is_(True))
+                    .order_by(FederatedPeer.id.asc())
+                )
+            )
+            targets = [
+                PeerQueryTarget(
+                    peer_id=p.id,
+                    name=p.name,
+                    base_url=p.base_url,
+                    signing_alg=p.signing_alg,
+                    secret_env_var=p.secret_env_var,
+                    timeout_ms=p.timeout_ms,
+                )
+                for p in peers
+            ]
+        if not targets:
+            return local_response
+        fed_hits, queried, failed = await fanout_federated_query(
+            self.container.settings,
+            targets,
+            query=q,
+            mode=mode,
+            vertical=vertical,
+            page_size=local_response.page_size,
+            breaker=self.container.federation_breaker,
+            resolver=self.container.crawler_resolver,
+            transport=self.container.crawler_transport,
+        )
+        self.container.metrics.record_federation(queried=queried, failed=failed)
+        if not fed_hits:
+            return local_response.model_copy(
+                update={
+                    "federated_used": True,
+                    "federated_peers_queried": queried,
+                    "federated_peers_failed": failed,
+                }
+            )
+        seen_urls = {r.normalized_url for r in local_response.results}
+        now_utc = datetime.now(UTC)
+        merged = list(local_response.results)
+        rrf_k = 60
+        for hit in fed_hits:
+            if hit.normalized_url in seen_urls:
+                continue
+            seen_urls.add(hit.normalized_url)
+            merged.append(
+                SearchResultItemSchema(
+                    document_id=-(1000 + hit.peer_id * 100 + hit.peer_rank),
+                    url=hit.url,
+                    normalized_url=hit.normalized_url,
+                    domain=hit.domain,
+                    title=hit.title,
+                    title_segments=[SnippetSegmentSchema(text=hit.title, highlighted=False)],
+                    snippet_segments=[SnippetSegmentSchema(text=hit.snippet, highlighted=False)],
+                    meta_description=hit.snippet,
+                    doc_type="web",
+                    crawled_at=now_utc,
+                    word_count=len(hit.snippet.split()),
+                    score=round(1.0 / (rrf_k + hit.peer_rank), 6),
+                    federated_peer=hit.peer_name,
+                )
+            )
+        return local_response.model_copy(
+            update={
+                "results": merged[: max(local_response.page_size, len(local_response.results))],
+                "total_results": local_response.total_results
+                + (len(merged) - len(local_response.results)),
+                "federated_used": True,
+                "federated_peers_queried": queried,
+                "federated_peers_failed": failed,
+            }
+        )
 
     def suggest(
         self,
@@ -470,6 +723,13 @@ class CrawlService:
             max_depth = job.max_depth
             max_pages = job.max_pages
             collection_id = job.collection_id
+            source_id = job.source_id
+            job_owner_id = job.owner_id
+            source_doc_type = "web"
+            if source_id is not None:
+                src_row = session.get(ContentSource, source_id)
+                if src_row is not None and src_row.source_type in {"rss", "atom"}:
+                    source_doc_type = "news"
 
         policy = CrawlPolicy(
             max_depth=max_depth,
@@ -522,7 +782,14 @@ class CrawlService:
                     domain_id=domain_id,
                     etag=fetch_result.etag,
                     last_modified=fetch_result.last_modified,
+                    doc_type=source_doc_type,
+                    source_id=source_id,
                     collection_id=collection_id,
+                    owner_id=(
+                        job_owner_id
+                        if self.container.settings.deployment_mode == "multi_user"
+                        else None
+                    ),
                 )
                 emb_status = self.container.model_manager.status()
                 if emb_status.enabled and emb_status.available:
@@ -546,6 +813,32 @@ class CrawlService:
                 and done_job.pages_indexed > 0
                 and done_job.status in {"completed", "completed_with_errors"}
             )
+            if done_job is not None and source_id is not None:
+                from sqlalchemy import func
+
+                src_row = session.get(ContentSource, source_id)
+                if src_row is not None:
+                    src_row.doc_count = int(
+                        session.scalar(
+                            select(func.count(Document.id)).where(
+                                Document.source_id == source_id,
+                                Document.is_duplicate_of_id.is_(None),
+                            )
+                        )
+                        or 0
+                    )
+                    src_row.last_synced_at = datetime.now(UTC)
+                    src_row.status = (
+                        "idle"
+                        if done_job.status == "completed"
+                        else ("error" if done_job.status == "failed" else done_job.status)
+                    )
+                    src_row.last_error = done_job.error_summary
+                    if done_job.status == "failed":
+                        src_row.consecutive_failures = int(src_row.consecutive_failures or 0) + 1
+                    elif done_job.status in {"completed", "completed_with_errors"}:
+                        src_row.consecutive_failures = 0
+                        src_row.backoff_until = None
         if should_pagerank:
 
             def _refresh_pagerank_sync() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 
 import httpx
@@ -33,6 +34,8 @@ from app.retrieval.semantic_retriever import SemanticRetriever
 from app.security.network_safety import DNSResolver
 from app.services.metrics import MetricsRegistry
 
+logger = logging.getLogger(__name__)
+
 
 class AppContainer:
     """Centralized dependency container attached to FastAPI app.state."""
@@ -49,7 +52,8 @@ class AppContainer:
         self.settings = settings or get_settings()
         self._custom_embedding_provider = custom_embedding_provider
         self.db = db or DatabaseManager(self.settings)
-        self.db.create_schema()
+        if self.settings.auto_create_schema:
+            self.db.create_schema()
 
         self.analyzer = TextAnalyzer(
             enable_stemming=self.settings.enable_stemming,
@@ -81,9 +85,18 @@ class AppContainer:
 
         self.crawler_transport = crawler_transport
         self.crawler_resolver = crawler_resolver
+        from app.federation.circuit_breaker import PeerCircuitBreaker
+        from app.federation.signing import NonceReplayCache
+
         self.metrics = MetricsRegistry()
+        self.federation_breaker = PeerCircuitBreaker(
+            fail_threshold=self.settings.federation_circuit_fail_threshold,
+            reset_seconds=float(self.settings.federation_circuit_reset_seconds),
+        )
+        self.federation_nonce_cache = NonceReplayCache()
         self.query_cache = QueryResultCache()
         self.ingest_lock = threading.Lock()
+        self._embedding_lock = threading.Lock()
         self._corpus_revision: int = 1
         self._reranker_cache: dict[str, RerankerBackend] = {}
         self.active_crawl_tasks: set[asyncio.Task[None]] = set()
@@ -110,11 +123,28 @@ class AppContainer:
 
     @property
     def corpus_revision(self) -> str:
+        from app.database.repositories import IndexMetadataRepository
+
+        try:
+            with self.db.session() as session:
+                persisted = IndexMetadataRepository(session).get_corpus_revision()
+                if persisted > self._corpus_revision:
+                    self._corpus_revision = persisted
+        except Exception as exc:
+            logger.debug("Could not read persisted corpus revision: %s", exc)
         return str(self._corpus_revision)
 
     def bump_corpus_revision(self) -> None:
-        """Invalidate query and vector caches after any corpus or ranking mutation."""
+        """Invalidate query and vector caches across processes after corpus/ranking mutations."""
+        from app.database.repositories import IndexMetadataRepository
+
         self._corpus_revision += 1
+        try:
+            with self.db.session() as session:
+                persisted = IndexMetadataRepository(session).bump_corpus_revision()
+                self._corpus_revision = max(self._corpus_revision, persisted)
+        except Exception as exc:
+            logger.debug("Could not persist bumped corpus revision: %s", exc)
         self.query_cache.clear()
 
     async def cancel_active_crawls(self) -> None:
@@ -185,18 +215,19 @@ class AppContainer:
                 "embedding_model_name": embedding_model_name,
             }
         )
-        current_settings = self.model_manager.settings
-        if (
-            current_settings.embeddings_enabled == updated.embeddings_enabled
-            and current_settings.embedding_model_name == updated.embedding_model_name
-        ):
-            return
-        self.model_manager = ModelManager(
-            updated,
-            custom_provider=self._custom_embedding_provider,
-        )
-        self.embedding_generator = EmbeddingGenerator(self.model_manager)
-        self.vector_store.invalidate_cache()
+        with self._embedding_lock:
+            current_settings = self.model_manager.settings
+            if (
+                current_settings.embeddings_enabled == updated.embeddings_enabled
+                and current_settings.embedding_model_name == updated.embedding_model_name
+            ):
+                return
+            self.model_manager = ModelManager(
+                updated,
+                custom_provider=self._custom_embedding_provider,
+            )
+            self.embedding_generator = EmbeddingGenerator(self.model_manager)
+            self.vector_store.invalidate_cache()
 
     def build_retriever(self, app_settings: ApplicationSettings | None = None) -> HybridRetriever:
         """Build a HybridRetriever using provided or current persisted ApplicationSettings."""
@@ -229,11 +260,14 @@ class AppContainer:
             inverted_index=self.inverted_index,
             analyzer=self.analyzer,
             ranking_engine=ranking_engine,
+            ft_backend=self.ft_backend,
+            postgres_fts_language=self.settings.postgres_fts_language,
         )
         sem_retriever = SemanticRetriever(
             model_manager=self.model_manager,
             vector_store=self.vector_store,
             ranking_engine=ranking_engine,
+            ft_backend=self.ft_backend,
         )
         return HybridRetriever(
             keyword_retriever=kw_retriever,

@@ -221,38 +221,42 @@ class OnnxCrossEncoderReranker:
     name = "onnx_cross_encoder"
 
     def __init__(self, model_dir: Path, *, max_length: int = 256) -> None:
+        import threading
+
         self.model_dir = model_dir
         self.max_length = max_length
         self._session: Any = None
         self._tokenizer: Any = None
         self._input_names: set[str] = set()
-        self._load_attempted = False
+        self._lock = threading.Lock()
 
     def _ensure_loaded(self) -> bool:
-        if self._load_attempted:
-            return self._session is not None and self._tokenizer is not None
-        self._load_attempted = True
-        onnx_path = self.model_dir / "model.onnx"
-        vocab_path = self.model_dir / "vocab.txt"
-        if not onnx_path.is_file() or not vocab_path.is_file():
-            return False
-        try:
-            import onnxruntime
-
-            from app.embeddings.onnx_provider import WordPieceTokenizer
-
-            ort_mod: Any = onnxruntime
-            self._tokenizer = WordPieceTokenizer.from_vocab_file(vocab_path)
-            self._session = ort_mod.InferenceSession(
-                str(onnx_path), providers=["CPUExecutionProvider"]
-            )
-            self._input_names = {inp.name for inp in self._session.get_inputs()}
+        if self._session is not None and self._tokenizer is not None:
             return True
-        except Exception as exc:
-            logger.warning("ONNX cross-encoder unavailable: %s", exc)
-            self._session = None
-            self._tokenizer = None
-            return False
+        with self._lock:
+            if self._session is not None and self._tokenizer is not None:
+                return True
+            onnx_path = self.model_dir / "model.onnx"
+            vocab_path = self.model_dir / "vocab.txt"
+            if not onnx_path.is_file() or not vocab_path.is_file():
+                return False
+            try:
+                import onnxruntime
+
+                from app.embeddings.onnx_provider import WordPieceTokenizer
+
+                ort_mod: Any = onnxruntime
+                self._tokenizer = WordPieceTokenizer.from_vocab_file(vocab_path)
+                self._session = ort_mod.InferenceSession(
+                    str(onnx_path), providers=["CPUExecutionProvider"]
+                )
+                self._input_names = {inp.name for inp in self._session.get_inputs()}
+                return True
+            except Exception as exc:
+                logger.warning("ONNX cross-encoder unavailable: %s", exc)
+                self._session = None
+                self._tokenizer = None
+                return False
 
     def rerank(
         self,
@@ -268,9 +272,14 @@ class OnnxCrossEncoderReranker:
 
         head = candidates[:top_k]
         tail = candidates[top_k:]
+        # Keep reranked head strictly above tail floor so cross-encoder never inverts pagination.
+        tail_floor = (tail[0].score + 1e-4) if tail else 0.0
         scored: list[RetrievedCandidate] = []
         for cand in head:
-            passage = f"{cand.document.title} {cand.document.meta_description}".strip()
+            body_excerpt = (getattr(cand.document, "main_text", "") or "")[:400]
+            passage = (
+                f"{cand.document.title} {cand.document.meta_description} {body_excerpt}".strip()
+            )
             input_ids, attention_mask, token_type_ids = self._tokenizer.encode_pair(
                 query_text, passage, max_length=self.max_length
             )
@@ -280,15 +289,17 @@ class OnnxCrossEncoderReranker:
             }
             if "token_type_ids" in self._input_names:
                 feeds["token_type_ids"] = np.asarray(token_type_ids, dtype=np.int64)
-            logits = np.asarray(self._session.run(None, feeds)[0], dtype=np.float32)
-            raw_score = float(logits.reshape(-1)[0])
+            logits = np.asarray(self._session.run(None, feeds)[0], dtype=np.float32).reshape(-1)
+            # For 2-logit binary classifiers [neg, pos], take pos - neg margin.
+            raw_score = float(logits[1] - logits[0]) if logits.size == 2 else float(logits[0])
             prob = float(1.0 / (1.0 + np.exp(-max(-20.0, min(20.0, raw_score)))))
+            new_score = tail_floor + prob
             scored.append(
                 _attach_rerank_explanation(
                     cand,
                     proximity_score=cand.explanation.proximity_score,
                     rerank_score=round(prob, 4),
-                    new_score=prob,
+                    new_score=new_score,
                     label="Cross-encoder",
                 )
             )

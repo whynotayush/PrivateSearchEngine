@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.database.models import Collection, ContentSource
 from app.embeddings.model_manager import ModelManager
 from app.ranking.ranking_engine import RankingEngine
 from app.retrieval.keyword_retriever import (
@@ -22,17 +24,19 @@ from app.retrieval.result_merger import merge_with_rrf
 from app.retrieval.semantic_retriever import SemanticRetriever
 
 _FILTER_TOKEN_RE = re.compile(
-    r'(?:^|\s)-?(?:site|domain|lang|intitle|title|inurl|intext|exact|author|collection|source|type|filetype|before|after):(?:"[^"]*"|[^\s)]+)',
+    r'(?:^|\s)-?(?:site|domain|lang|intitle|title|inurl|intext|author|collection|source|type|filetype|before|after|prog|symbol):(?:"[^"]*"|[^\s)]+)',
     re.IGNORECASE,
 )
+_EXACT_PREFIX_RE = re.compile(r"\bexact:", re.IGNORECASE)
 _NEG_PHRASE_RE = re.compile(r'(?:^|\s)-"[^"]*"')
 _NEG_TERM_RE = re.compile(r"(?:^|\s|\()-([^\s)]+)")
 _BOOL_OP_RE = re.compile(r"\b(?:AND|OR|NOT|NEAR/\d{1,2})\b")
 
 
 def _build_semantic_query(parsed_query: ParsedQuery) -> str:
-    """Strip boolean operators, exclusions, and inline filters before embedding."""
+    """Strip boolean operators, exclusions, and inline filters (keeping exact: terms)."""
     cleaned = _FILTER_TOKEN_RE.sub(" ", parsed_query.raw_query)
+    cleaned = _EXACT_PREFIX_RE.sub(" ", cleaned)
     cleaned = _NEG_PHRASE_RE.sub(" ", cleaned)
     cleaned = _NEG_TERM_RE.sub(" ", cleaned)
     cleaned = _BOOL_OP_RE.sub(" ", cleaned)
@@ -63,6 +67,7 @@ class HybridRetriever:
         candidates: list[RetrievedCandidate],
         parsed_query: ParsedQuery,
         kw_hits: list[RetrievedCandidate] | None,
+        filters: SearchFilters,
     ) -> list[RetrievedCandidate]:
         """Enforce negative terms, excluded phrases, and strict boolean/phrase clauses."""
         if not candidates:
@@ -95,11 +100,30 @@ class HybridRetriever:
             or parsed_query.file_types
             or parsed_query.author_query
             or parsed_query.doc_type
+            or parsed_query.collection_name
+            or parsed_query.source_name
+            or parsed_query.programming_lang
+            or parsed_query.symbols
             or parsed_query.before_date
             or parsed_query.after_date
         )
         if not has_exclusions:
             return candidates
+
+        col_names: dict[int, str] | None = None
+        src_names: dict[int, str] | None = None
+        if parsed_query.collection_name:
+            c_stmt = select(Collection.id, Collection.name)
+            if filters.enforce_tenant and filters.owner_id:
+                c_stmt = c_stmt.where(
+                    or_(Collection.owner_id == filters.owner_id, Collection.is_public.is_(True))
+                )
+            col_names = {int(cid): str(cname) for cid, cname in session.execute(c_stmt)}
+        if parsed_query.source_name:
+            s_stmt = select(ContentSource.id, ContentSource.name)
+            if filters.enforce_tenant and filters.owner_id:
+                s_stmt = s_stmt.where(ContentSource.owner_id == filters.owner_id)
+            src_names = {int(sid): str(sname) for sid, sname in session.execute(s_stmt)}
 
         excluded_offsets = parsed_query.excluded_phrase_offsets or tuple(
             tuple((t, i) for i, t in enumerate(p)) for p in parsed_query.excluded_phrases
@@ -128,15 +152,24 @@ class HybridRetriever:
         analyzer = self.keyword_retriever.analyzer
         for cand in candidates:
             doc = cand.document
-            if not matches_field_operators(doc, cand.domain_host, parsed_query, analyzer):
+            if not matches_field_operators(
+                doc,
+                cand.domain_host,
+                parsed_query,
+                analyzer,
+                collection_names=col_names,
+                source_names=src_names,
+            ):
                 continue
             if doc.id in excluded_ids:
                 continue
             if excluded_offsets:
                 body_pos = positions_by_doc.get(doc.id, {})
-                title_pos = _positioned_list_to_map(analyzer.tokenize_with_raw_positions(doc.title))
+                title_pos = _positioned_list_to_map(
+                    analyzer.tokenize_with_raw_positions(doc.title, language=doc.language)
+                )
                 head_pos = _positioned_list_to_map(
-                    analyzer.tokenize_with_raw_positions(doc.headings_text)
+                    analyzer.tokenize_with_raw_positions(doc.headings_text, language=doc.language)
                 )
                 if any(
                     _matches_phrase_any_field(body_pos, title_pos, head_pos, ex_p)
@@ -174,9 +207,24 @@ class HybridRetriever:
                     "keyword",
                 )
             sem_only = self.semantic_retriever.retrieve(session, semantic_query, filters)
-            kw_constraint = self.keyword_retriever.retrieve(session, parsed_query, filters)
+            strict_boolean = (
+                parsed_query.has_explicit_and
+                or parsed_query.has_explicit_or
+                or bool(parsed_query.must_terms)
+                or bool(parsed_query.exact_phrases)
+                or bool(parsed_query.exact_phrase_offsets)
+                or bool(parsed_query.prefix_terms)
+                or bool(parsed_query.near_clauses)
+            )
+            kw_constraint = (
+                self.keyword_retriever.retrieve(session, parsed_query, filters)
+                if strict_boolean
+                else None
+            )
             return (
-                self._filter_semantic_candidates(session, sem_only, parsed_query, kw_constraint),
+                self._filter_semantic_candidates(
+                    session, sem_only, parsed_query, kw_constraint, filters
+                ),
                 "semantic",
             )
 
@@ -186,7 +234,9 @@ class HybridRetriever:
             return kw_hits, "keyword"
 
         sem_raw = self.semantic_retriever.retrieve(session, semantic_query, filters)
-        sem_hits = self._filter_semantic_candidates(session, sem_raw, parsed_query, kw_hits)
+        sem_hits = self._filter_semantic_candidates(
+            session, sem_raw, parsed_query, kw_hits, filters
+        )
         if not sem_hits:
             return kw_hits, "keyword"
 

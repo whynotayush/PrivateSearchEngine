@@ -21,14 +21,30 @@ def _is_match_span(
     highlight_terms: set[str],
     prefix_terms: tuple[str, ...],
     analyzer: TextAnalyzer,
+    language: str | None = None,
 ) -> bool:
     if span.normalized in highlight_terms:
         return True
     if prefix_terms:
-        surface = analyzer.normalize_term(span.raw, apply_stemming=False)
+        surface = analyzer.normalize_term(span.raw, apply_stemming=False, language=language)
         if any(surface.startswith(prefix) for prefix in prefix_terms):
             return True
     return False
+
+
+def _merge_overlapping_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merge overlapping or adjacent [start, end) ranges (fixes overlapping CJK bigrams)."""
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged: list[tuple[int, int]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def build_highlighted_segments(
@@ -37,26 +53,38 @@ def build_highlighted_segments(
     highlight_terms: set[str],
     prefix_terms: tuple[str, ...] = (),
     analyzer: TextAnalyzer,
+    language: str | None = None,
 ) -> list[SnippetSegment]:
-    """Split text into plain and highlighted segments without introducing HTML tags."""
+    """Split text into plain and highlighted segments without HTML tags or duplicated overlaps."""
     if not text:
         return []
 
-    spans = analyzer.tokenize_with_spans(text)
+    spans = analyzer.tokenize_with_spans(text, language=language)
     if not spans or (not highlight_terms and not prefix_terms):
+        return [SnippetSegment(text=text, highlighted=False)]
+
+    raw_intervals = [
+        (span.start, span.end)
+        for span in spans
+        if _is_match_span(
+            span,
+            highlight_terms=highlight_terms,
+            prefix_terms=prefix_terms,
+            analyzer=analyzer,
+            language=language,
+        )
+    ]
+    merged = _merge_overlapping_intervals(raw_intervals)
+    if not merged:
         return [SnippetSegment(text=text, highlighted=False)]
 
     segments: list[SnippetSegment] = []
     cursor = 0
-    for span in spans:
-        if not _is_match_span(
-            span, highlight_terms=highlight_terms, prefix_terms=prefix_terms, analyzer=analyzer
-        ):
-            continue
-        if span.start > cursor:
-            segments.append(SnippetSegment(text=text[cursor : span.start], highlighted=False))
-        segments.append(SnippetSegment(text=text[span.start : span.end], highlighted=True))
-        cursor = span.end
+    for start, end in merged:
+        if start > cursor:
+            segments.append(SnippetSegment(text=text[cursor:start], highlighted=False))
+        segments.append(SnippetSegment(text=text[start:end], highlighted=True))
+        cursor = end
 
     if cursor < len(text):
         segments.append(SnippetSegment(text=text[cursor:], highlighted=False))
@@ -72,6 +100,7 @@ def build_highlighted_snippet(
     prefix_terms: tuple[str, ...] = (),
     analyzer: TextAnalyzer,
     max_chars: int = 240,
+    language: str | None = None,
 ) -> list[SnippetSegment]:
     """Select the highest-density matching passage window and return safe highlighted segments."""
     source = (main_text or "").strip() or (fallback_description or "").strip()
@@ -80,15 +109,23 @@ def build_highlighted_snippet(
 
     if len(source) <= max_chars:
         return build_highlighted_segments(
-            source, highlight_terms=highlight_terms, prefix_terms=prefix_terms, analyzer=analyzer
+            source,
+            highlight_terms=highlight_terms,
+            prefix_terms=prefix_terms,
+            analyzer=analyzer,
+            language=language,
         )
 
-    spans = analyzer.tokenize_with_spans(source)
+    spans = analyzer.tokenize_with_spans(source, language=language)
     matched_spans = [
         s
         for s in spans
         if _is_match_span(
-            s, highlight_terms=highlight_terms, prefix_terms=prefix_terms, analyzer=analyzer
+            s,
+            highlight_terms=highlight_terms,
+            prefix_terms=prefix_terms,
+            analyzer=analyzer,
+            language=language,
         )
     ]
 
@@ -125,7 +162,11 @@ def build_highlighted_snippet(
 
     excerpt = source[best_start:window_end].strip()
     segments = build_highlighted_segments(
-        excerpt, highlight_terms=highlight_terms, prefix_terms=prefix_terms, analyzer=analyzer
+        excerpt,
+        highlight_terms=highlight_terms,
+        prefix_terms=prefix_terms,
+        analyzer=analyzer,
+        language=language,
     )
     if best_start > 0 and segments:
         first = segments[0]

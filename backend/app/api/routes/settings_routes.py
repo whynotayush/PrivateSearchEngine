@@ -6,8 +6,9 @@ from typing import Literal, cast
 
 from fastapi import APIRouter, HTTPException, Request, status
 
-from app.api.dependencies import AdminAuthDep, ContainerDep
+from app.api.dependencies import AdminAuthDep, ContainerDep, ReadAuthDep
 from app.database.models import ApplicationSettings
+from app.database.postgres_schema import detect_db_dialect
 from app.database.repositories import SettingsRepository
 from app.schemas.api import SettingsResponseSchema, SettingsUpdateSchema
 from app.services.audit import extract_actor_token, record_audit_event
@@ -15,7 +16,9 @@ from app.services.audit import extract_actor_token, record_audit_event
 router = APIRouter(prefix="/settings", tags=["settings"])
 
 
-def _to_schema(row: ApplicationSettings, embeddings_available: bool) -> SettingsResponseSchema:
+def _to_schema(
+    row: ApplicationSettings, embeddings_available: bool, *, backup_backend: str = "sqlite"
+) -> SettingsResponseSchema:
     mode_val = row.default_search_mode
     mode: Literal["keyword", "semantic", "hybrid"] = (
         cast(Literal["keyword", "semantic", "hybrid"], mode_val)
@@ -52,6 +55,12 @@ def _to_schema(row: ApplicationSettings, embeddings_available: bool) -> Settings
         history_retention_days=row.history_retention_days,
         store_search_history=bool(row.store_search_history),
         offline_cache_enabled=bool(row.offline_cache_enabled),
+        federation_enabled=bool(row.federation_enabled),
+        clustering_enabled=bool(row.clustering_enabled),
+        prf_enabled=bool(row.prf_enabled),
+        allow_external_image_previews=bool(row.allow_external_image_previews),
+        otel_enabled=bool(row.otel_enabled),
+        backup_backend=backup_backend,
         embeddings_enabled=row.embeddings_enabled,
         embeddings_available=embeddings_available,
         embedding_model_name=row.embedding_model_name,
@@ -59,12 +68,13 @@ def _to_schema(row: ApplicationSettings, embeddings_available: bool) -> Settings
 
 
 @router.get("", response_model=SettingsResponseSchema)
-def get_application_settings(container: ContainerDep) -> SettingsResponseSchema:
+def get_application_settings(container: ContainerDep, _: ReadAuthDep) -> SettingsResponseSchema:
     """Return non-sensitive search engine runtime configuration."""
+    dialect = detect_db_dialect(container.settings.database_url)
     with container.db.session() as session:
         row = SettingsRepository(session).get_or_create(container.settings)
         emb_status = container.model_manager.status()
-        return _to_schema(row, emb_status.available)
+        return _to_schema(row, emb_status.available, backup_backend=dialect)
 
 
 @router.put("", response_model=SettingsResponseSchema)
@@ -97,8 +107,11 @@ def update_application_settings(
         )
         next_enabled = row.embeddings_enabled
         next_model = row.embedding_model_name
+        dialect = detect_db_dialect(container.settings.database_url)
         # Materialize schema before exiting session so commit succeeds prior to container reload
-        response_schema = _to_schema(row, container.model_manager.status().available)
+        response_schema = _to_schema(
+            row, container.model_manager.status().available, backup_backend=dialect
+        )
 
     container.refresh_embedding_settings(
         embeddings_enabled=next_enabled,

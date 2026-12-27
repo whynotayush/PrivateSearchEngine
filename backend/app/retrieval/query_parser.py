@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal
 
 from app.indexing.tokenizer import TextAnalyzer
@@ -14,8 +15,8 @@ from app.security.validation import (
 )
 
 _TOKEN_SCAN_RE = re.compile(
-    r'((?:intitle|inurl|title|exact|intext|author|collection|source|type|filetype|before|after):"[^"]*"'
-    r'|-(?:intitle|inurl):(?:"[^"]*"|[^\s()]+)'
+    r'((?:intitle|inurl|title|exact|intext|author|collection|source|type|filetype|before|after|prog|symbol):"[^"]*"'
+    r'|-(?:intitle|title|inurl):(?:"[^"]*"|[^\s()]+)'
     r'|[+-]?"[^"]*"|\(|\)|[^\s()]+)',
     re.IGNORECASE,
 )
@@ -92,6 +93,8 @@ class ParsedQuery:
     source_name: str | None = None
     doc_type: str | None = None
     near_clauses: tuple[tuple[str, str, int], ...] = ()
+    programming_lang: str | None = None
+    symbols: tuple[str, ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -274,7 +277,19 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
     source_name: str | None = None
     doc_type: str | None = None
     near_clauses: list[tuple[str, str, int]] = []
+    programming_lang: str | None = None
+    symbols: list[str] = []
     negate_next = False
+
+    # Pre-scan inline lang: so all query terms use the requested language profile/stemmer.
+    active_query_lang: str | None = None
+    for probe in raw_parts:
+        if probe.lower().startswith("lang:"):
+            _, _, cand_lang = probe.partition(":")
+            validated_pre = validate_language_filter(cand_lang)
+            if validated_pre:
+                active_query_lang = validated_pre
+                break
 
     has_explicit_and = False
     has_explicit_or = False
@@ -287,23 +302,33 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
         if part == "NOT":
             negate_next = True
             continue
-        if _NEAR_RE.match(part) and idx < len(raw_parts) and optional_terms:
+        if _NEAR_RE.match(part) and idx < len(raw_parts) and (optional_terms or must_terms):
             near_m = _NEAR_RE.match(part)
             assert near_m is not None
             dist = max(1, min(50, int(near_m.group(1))))
-            prev_term = optional_terms[-1]
+            prev_term = (
+                must_terms[-1]
+                if (must_terms and not optional_terms)
+                else (optional_terms[-1] if optional_terms else must_terms[-1])
+            )
             next_raw = raw_parts[idx]
             idx += 1
-            next_toks = analyzer.tokenize(next_raw)
+            next_toks = analyzer.tokenize(next_raw, language=active_query_lang)
             if next_toks:
                 near_clauses.append((prev_term, next_toks[0], dist))
                 if next_toks[0] not in optional_terms and next_toks[0] not in must_terms:
                     optional_terms.append(next_toks[0])
                 expr_tokens.append(("ATOM", QueryAtom(kind="term", value=next_toks[0])))
             continue
-        if negate_next and not part.startswith("-") and part not in {"(", ")", "AND", "OR"}:
-            part = f"-{part}"
+        if negate_next:
             negate_next = False
+            low_n = part.lower()
+            if part in {"(", ")", "AND", "OR"}:
+                pass
+            elif low_n.startswith(("intitle:", "title:", "inurl:", "site:", "domain:")) or (
+                not part.startswith("-") and ":" not in part
+            ):
+                part = f"-{part}"
         if part == "(":
             expr_tokens.append(("LPAREN", "("))
             continue
@@ -341,7 +366,7 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
 
         if lower_part.startswith(("-intitle:", "-title:")):
             _, _, raw_t = part.partition(":")
-            for tok in analyzer.tokenize(raw_t.strip('"').strip()):
+            for tok in analyzer.tokenize(raw_t.strip('"').strip(), language=active_query_lang):
                 if tok not in excluded_title_terms:
                     excluded_title_terms.append(tok)
             continue
@@ -356,9 +381,11 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
         if lower_part.startswith(("intitle:", "title:")):
             _, _, raw_title = part.partition(":")
             stripped_title = raw_title.strip('"').strip()
-            t_tokens = analyzer.tokenize(stripped_title)
+            t_tokens = analyzer.tokenize(stripped_title, language=active_query_lang)
             if not t_tokens:
-                t_tokens = analyzer.tokenize(stripped_title, preserve_stopwords=True)
+                t_tokens = analyzer.tokenize(
+                    stripped_title, preserve_stopwords=True, language=active_query_lang
+                )
             for tok in t_tokens:
                 if tok not in title_terms:
                     title_terms.append(tok)
@@ -366,7 +393,7 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
 
         if lower_part.startswith("intext:"):
             _, _, raw_txt = part.partition(":")
-            for tok in analyzer.tokenize(raw_txt.strip('"').strip()):
+            for tok in analyzer.tokenize(raw_txt.strip('"').strip(), language=active_query_lang):
                 if tok not in intext_terms:
                     intext_terms.append(tok)
                 if tok not in optional_terms and tok not in must_terms:
@@ -399,10 +426,29 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
             d_clean = raw_d.strip('"').strip()
             if not re.match(r"^\d{4}-\d{2}-\d{2}$", d_clean):
                 raise ValueError(f"Inline {op_name}: filter must use YYYY-MM-DD format.")
+            try:
+                date.fromisoformat(d_clean)
+            except ValueError as exc:
+                raise ValueError(f"Inline {op_name}: date '{d_clean}' is invalid.") from exc
             if op_name.lower() == "before":
                 before_date = d_clean
             else:
                 after_date = d_clean
+            continue
+
+        if lower_part.startswith("prog:"):
+            _, _, raw_p = part.partition(":")
+            p_clean = raw_p.strip('"').strip().lower()[:32]
+            if not re.match(r"^[a-z0-9_+#.-]{1,32}$", p_clean):
+                raise ValueError("Inline prog: filter must be a valid language identifier.")
+            programming_lang = p_clean
+            continue
+
+        if lower_part.startswith("symbol:"):
+            _, _, raw_sym = part.partition(":")
+            sym_clean = raw_sym.strip('"').strip()[:64]
+            if sym_clean and sym_clean not in symbols:
+                symbols.append(sym_clean)
             continue
 
         if lower_part.startswith("filetype:"):
@@ -446,6 +492,8 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
                 "bookmark",
                 "bookmarks",
                 "docs",
+                "code",
+                "images",
             }
             if tp_clean not in allowed_types:
                 raise ValueError(f"Inline type: filter must be one of {sorted(allowed_types)}.")
@@ -501,16 +549,20 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
 
         # Negated term -word
         if part.startswith("-") and len(part) > 1:
-            neg_tokens = analyzer.tokenize(part[1:])
+            neg_tokens = analyzer.tokenize(part[1:], language=active_query_lang)
             if not neg_tokens:
-                neg_tokens = analyzer.tokenize(part[1:], preserve_stopwords=True)
+                neg_tokens = analyzer.tokenize(
+                    part[1:], preserve_stopwords=True, language=active_query_lang
+                )
             must_not_terms.extend(neg_tokens)
             continue
 
         # Prefix term word*
         if part.endswith("*") and len(part) > 1:
             prefix_raw = part[1:-1] if part.startswith("+") else part[:-1]
-            normalized_prefix = analyzer.normalize_term(prefix_raw, apply_stemming=False)
+            normalized_prefix = analyzer.normalize_term(
+                prefix_raw, apply_stemming=False, language=active_query_lang
+            )
             if normalized_prefix:
                 prefix_terms.append(normalized_prefix)
                 expr_tokens.append(
@@ -527,9 +579,11 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
 
         is_required = part.startswith("+") and len(part) > 1
         token_source = part[1:] if is_required else part
-        analyzed = analyzer.tokenize(token_source)
+        analyzed = analyzer.tokenize(token_source, language=active_query_lang)
         if not analyzed:
-            analyzed = analyzer.tokenize(token_source, preserve_stopwords=True)
+            analyzed = analyzer.tokenize(
+                token_source, preserve_stopwords=True, language=active_query_lang
+            )
         if not analyzed:
             continue
 
@@ -621,4 +675,6 @@ def parse_search_query(raw_query: str, analyzer: TextAnalyzer) -> ParsedQuery:
         source_name=source_name,
         doc_type=doc_type,
         near_clauses=tuple(near_clauses),
+        programming_lang=programming_lang,
+        symbols=tuple(symbols),
     )

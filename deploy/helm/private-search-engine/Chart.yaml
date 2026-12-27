@@ -1,0 +1,12 @@
+apiVersion: v2
+name: private-search-engine
+description: Privacy-first independent web crawler, BM25/semantic hybrid search engine, and worker platform.
+type: application
+version: 0.7.0
+appVersion: "0.7.0"
+keywords:
+  - search
+  - privacy
+  - bm25
+  - pgvector
+  - crawler

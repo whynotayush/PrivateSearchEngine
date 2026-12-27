@@ -42,7 +42,7 @@ def _configure_sqlite_connection(dbapi_connection: Any, is_memory: bool) -> None
     cursor.close()
 
 
-def create_db_engine(database_url: str) -> Engine:
+def create_db_engine(database_url: str, *, pool_size: int = 10, max_overflow: int = 20) -> Engine:
     """Create SQLAlchemy engine tuned for SQLite WAL or PostgreSQL pooling."""
     dialect = detect_db_dialect(database_url)
     is_sqlite = dialect == "sqlite"
@@ -59,7 +59,7 @@ def create_db_engine(database_url: str) -> Engine:
     if is_sqlite and is_memory:
         pool_kwargs = {"poolclass": StaticPool}
     elif dialect == "postgresql":
-        pool_kwargs = {"pool_size": 10, "max_overflow": 20}
+        pool_kwargs = {"pool_size": pool_size, "max_overflow": max_overflow}
     engine = create_engine(
         database_url,
         connect_args=connect_args,
@@ -97,7 +97,11 @@ class DatabaseManager:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
-        self.engine = create_db_engine(self.settings.database_url)
+        self.engine = create_db_engine(
+            self.settings.database_url,
+            pool_size=self.settings.db_pool_size,
+            max_overflow=self.settings.db_max_overflow,
+        )
         self.session_factory = sessionmaker(
             bind=self.engine,
             autoflush=False,

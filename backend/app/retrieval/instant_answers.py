@@ -44,7 +44,8 @@ _SAFE_CONSTS: dict[str, float] = {
 
 _MATH_CANDIDATE_RE = re.compile(r"^[0-9a-zA-Z_+\-*/%().,\s^]+$")
 _HAS_MATH_SIGNAL_RE = re.compile(
-    r"[+\-*/%^()]|\b(?:sqrt|abs|sin|cos|tan|log|log10|ceil|floor|round)\s*\("
+    r"[+\-*/%^()]|\b(?:sqrt|abs|sin|cos|tan|log|log10|ceil|floor|round)\s*\(",
+    re.IGNORECASE,
 )
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{1,2}-\d{1,2}$")
 
@@ -170,8 +171,8 @@ def _eval_ast_node(node: ast.AST) -> float:
         if isinstance(node.value, bool):
             raise ValueError("Booleans are not numeric")
         return float(node.value)
-    if isinstance(node, ast.Name) and node.id in _SAFE_CONSTS:
-        return _SAFE_CONSTS[node.id]
+    if isinstance(node, ast.Name) and node.id.lower() in _SAFE_CONSTS:
+        return _SAFE_CONSTS[node.id.lower()]
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
         return _UNARY_OPS[type(node.op)](_eval_ast_node(node.operand))
     if isinstance(node, ast.BinOp):
@@ -188,12 +189,12 @@ def _eval_ast_node(node: ast.AST) -> float:
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id in _SAFE_FUNCS
+        and node.func.id.lower() in _SAFE_FUNCS
         and len(node.args) == 1
         and not node.keywords
     ):
         arg_val = _eval_ast_node(node.args[0])
-        return float(_SAFE_FUNCS[node.func.id](arg_val))
+        return float(_SAFE_FUNCS[node.func.id.lower()](arg_val))
     raise ValueError("Unsupported expression")
 
 
@@ -206,7 +207,7 @@ def _try_math(query: str) -> InstantAnswer | None:
     if not _MATH_CANDIDATE_RE.match(expr) or not _HAS_MATH_SIGNAL_RE.search(expr):
         return None
     # Skip simple hyphenated search terms like "read-only" or "bm25-guide"
-    if re.search(r"[a-zA-Z]-\w", expr) and not re.search(r"\b(?:pi|e)\s*-", expr):
+    if re.search(r"[a-zA-Z]-\w", expr) and not re.search(r"\b(?:pi|e)\s*-", expr, re.IGNORECASE):
         return None
     normalized = expr.replace("^", "**")
     try:

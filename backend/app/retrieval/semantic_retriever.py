@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
+from app.database.backends import FullTextBackend, PostgresFullTextBackend
 from app.embeddings.model_manager import ModelManager
 from app.embeddings.vector_store import VectorStore
 from app.ranking.explanations import RankingExplanation, summarize_signals
@@ -19,7 +20,7 @@ from app.retrieval.keyword_retriever import (
 
 
 class SemanticRetriever:
-    """Optional cosine-similarity vector retriever with graceful missing-vector handling."""
+    """Optional cosine-similarity vector retriever with pgvector & NumPy backends."""
 
     def __init__(
         self,
@@ -27,10 +28,12 @@ class SemanticRetriever:
         model_manager: ModelManager,
         vector_store: VectorStore,
         ranking_engine: RankingEngine,
+        ft_backend: FullTextBackend | None = None,
     ) -> None:
         self.model_manager = model_manager
         self.vector_store = vector_store
         self.ranking_engine = ranking_engine
+        self.ft_backend = ft_backend
 
     def retrieve(
         self,
@@ -48,13 +51,29 @@ class SemanticRetriever:
         if not status.enabled or not status.available:
             return []
 
+        query_vec = self.model_manager.provider.embed_texts([cleaned])[0]
+        candidate_ids: set[int] | None = None
+        if isinstance(self.ft_backend, PostgresFullTextBackend):
+            try:
+                with session.begin_nested():
+                    pg_hits = self.ft_backend.pgvector_store.search_similar(
+                        session,
+                        query_vector=query_vec.tolist(),
+                        model_name=status.model_name,
+                        model_version=status.model_version,
+                        top_k=max(top_k * 2, 100),
+                    )
+                if pg_hits:
+                    candidate_ids = {doc_id for doc_id, _sim in pg_hits}
+            except Exception:
+                candidate_ids = None
+
         filtered_docs = load_filtered_documents(
-            session, doc_ids=None, filters=filters, include_main_text=False
+            session, doc_ids=candidate_ids, filters=filters, include_main_text=False
         )
         if not filtered_docs:
             return []
 
-        query_vec = self.model_manager.provider.embed_texts([cleaned])[0]
         matches = self.vector_store.search_similar(
             session,
             query_vector=query_vec,

@@ -66,14 +66,30 @@ ENGLISH_STOPWORDS = frozenset(
 )
 
 # Keep Indic vowel matras/signs attached to base letters so words never split mid-syllable.
+_INDIC_CHAR_RANGE = (
+    "\u0900-\u097f"  # Devanagari (hi, mr, ne)
+    "\u0980-\u09ff"  # Bengali
+    "\u0a00-\u0a7f"  # Gurmukhi
+    "\u0a80-\u0aff"  # Gujarati
+    "\u0b00-\u0b7f"  # Odia
+    "\u0b80-\u0bff"  # Tamil
+    "\u0c00-\u0c7f"  # Telugu
+    "\u0c80-\u0cff"  # Kannada
+    "\u0d00-\u0d7f"  # Malayalam
+)
 _TOKEN_PATTERN = re.compile(
-    r"(?:[^\W_]|[\u0900-\u097f\u0980-\u09ff\u0b00-\u0b7f])+",
+    rf"(?:[^\W_]|[{_INDIC_CHAR_RANGE}])+",
     re.UNICODE,
 )
+_INDIC_RE = re.compile(rf"[{_INDIC_CHAR_RANGE}]")
 _CJK_RUN_RE = re.compile(
     r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+",
     re.UNICODE,
 )
+
+
+def _has_indic(text: str) -> bool:
+    return bool(_INDIC_RE.search(text))
 
 
 def _segment_cjk_token(token: str) -> list[str]:
@@ -142,19 +158,22 @@ class TextAnalyzer:
         apply_stemming: bool | None = None,
         language: str | None = None,
     ) -> str:
-        """Normalize a single term (NFKC, strip punctuation, accent fold, lowercase, stem)."""
+        """Normalize a single term (NFKC, strip punctuation, Indic-safe fold, lowercase, stem)."""
         nfkc = unicodedata.normalize("NFKC", raw_term)
         matches = _TOKEN_PATTERN.findall(nfkc)
         if not matches:
             return ""
-        text = str(matches[0])
-        if self.fold_accents:
+        pieces = _segment_cjk_token(str(matches[0]))
+        text = pieces[0] if pieces else str(matches[0])
+        is_cjk = bool(_CJK_RUN_RE.search(text))
+        is_indic = _has_indic(text)
+        if self.fold_accents and not is_cjk and not is_indic:
             text = strip_accents(text)
         term = text.lower().strip()
         if len(term) < self.min_token_length:
             return ""
         use_stem = self.enable_stemming if apply_stemming is None else apply_stemming
-        if use_stem and not _CJK_RUN_RE.search(term):
+        if use_stem and not is_cjk and not is_indic:
             term = stem_word(term, language=language or self.default_language)
         return term[: self.max_token_length]
 
@@ -181,12 +200,7 @@ class TextAnalyzer:
             raw = match.group(0)
             for piece in _segment_cjk_token(raw):
                 is_cjk = bool(_CJK_RUN_RE.search(piece))
-                is_indic = any(
-                    ("\u0900" <= ch <= "\u097f")
-                    or ("\u0980" <= ch <= "\u09ff")
-                    or ("\u0b00" <= ch <= "\u0b7f")
-                    for ch in piece
-                )
+                is_indic = _has_indic(piece)
                 folded = (
                     strip_accents(piece)
                     if (self.fold_accents and not is_cjk and not is_indic)
@@ -229,13 +243,16 @@ class TextAnalyzer:
         ]
 
     def tokenize_with_spans(self, text: str, *, language: str | None = None) -> list[TokenSpan]:
-        """Tokenize text with character spans for safe snippet highlighting (incl. CJK)."""
+        """Tokenize text with character spans for safe snippet highlighting (incl. CJK & Indic)."""
         if not text:
             return []
         active_lang = normalize_lang_code(language or self.default_language)
+        # Apply NFKC only when lengths match so character offsets always point into raw `text`.
+        nfkc = unicodedata.normalize("NFKC", text)
+        scan_text = nfkc if len(nfkc) == len(text) else text
         spans: list[TokenSpan] = []
-        for match in _TOKEN_PATTERN.finditer(text):
-            raw = match.group(0)
+        for match in _TOKEN_PATTERN.finditer(scan_text):
+            raw = text[match.start() : match.end()]
             if _CJK_RUN_RE.search(raw):
                 for cjk_match in _CJK_RUN_RE.finditer(raw):
                     run = cjk_match.group(0)

@@ -1,0 +1,102 @@
+image:
+  backend:
+    repository: ghcr.io/whynotayush/private-search-backend
+    tag: "0.7.0"
+    pullPolicy: IfNotPresent
+  frontend:
+    repository: ghcr.io/whynotayush/private-search-frontend
+    tag: "0.7.0"
+    pullPolicy: IfNotPresent
+
+replicaCount:
+  api: 2
+  worker: 1
+  frontend: 2
+
+# Reference an existing Kubernetes Secret with keys:
+# - PSE_DATABASE_URL (postgresql+psycopg://... with strong password)
+# - PSE_REDIS_URL (redis://:password@redis:6379/0)
+# - PSE_ADMIN_API_KEY (strong random token)
+# - PSE_FEDERATION_SIGNING_SECRET (optional)
+existingSecret: "pse-runtime-secrets"
+
+config:
+  deploymentMode: "protected"
+  queueBackend: "redis"
+  embeddedWorkerEnabled: "false"
+  autoCreateSchema: "false"
+  storeSearchHistory: "false"
+  offlineCacheEnabled: "false"
+  allowExternalImagePreviews: "false"
+  allowImageProxy: "false"
+  federationEnabled: "false"
+  otelEnabled: "false"
+  otelServiceName: "private-search-engine"
+  allowedOrigins: '["https://search.example.org"]'
+  logLevel: "INFO"
+  crawlerRespectRobots: "true"
+  schedulerEnabled: "true"
+  forwardedAllowIps: "127.0.0.1"
+  trustProxyHeaders: "false"
+
+securityContext:
+  pod:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  container:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+
+resources:
+  api:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  worker:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  frontend:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+service:
+  apiPort: 8000
+  frontendPort: 4173
+
+ingress:
+  enabled: false
+  className: nginx
+  host: search.example.org
+  tls:
+    enabled: true
+    secretName: pse-tls
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 75
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true

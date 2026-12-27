@@ -75,9 +75,6 @@ class SlidingWindowRateLimiter:
                 empty_keys.append(key)
         for key in empty_keys:
             self._events.pop(key, None)
-        while len(self._events) >= _MAX_RATE_LIMIT_BUCKETS:
-            oldest_key = next(iter(self._events))
-            self._events.pop(oldest_key, None)
 
     def check(self, client_key: str, bucket: str, limit: int) -> tuple[bool, int]:
         """Record request if within quota; return (allowed, retry_after_seconds)."""
@@ -87,6 +84,9 @@ class SlidingWindowRateLimiter:
         with self._lock:
             if len(self._events) >= _MAX_RATE_LIMIT_BUCKETS and key not in self._events:
                 self._evict_stale(cutoff)
+                if len(self._events) >= _MAX_RATE_LIMIT_BUCKETS:
+                    # Refuse to evict active attacker buckets; fail closed under bucket flood.
+                    return False, max(1, min(self.window_seconds, 5))
             queue = self._events[key]
             while queue and queue[0] <= cutoff:
                 queue.popleft()
@@ -207,7 +207,7 @@ def _apply_security_headers(response: Response, path: str) -> Response:
     if path not in {"/docs", "/redoc"}:
         response.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
             "script-src 'self'; object-src 'none'; frame-ancestors 'none'; "
             "base-uri 'self'; form-action 'self'",
         )
@@ -227,22 +227,28 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         admin_limit_per_min: int,
         api_prefix: str = "/api/v1",
         trust_proxy_headers: bool = False,
+        trusted_proxy_hops: int = 1,
+        max_upload_bytes: int = 10_485_760,
     ) -> None:
         super().__init__(app)
         self.max_body_bytes = max_body_bytes
+        self.max_upload_bytes = max_upload_bytes
         self.rate_limiter = rate_limiter
         self.search_limit_per_min = search_limit_per_min
         self.admin_limit_per_min = admin_limit_per_min
         self.api_prefix = api_prefix
         self.trust_proxy_headers = trust_proxy_headers
+        self.trusted_proxy_hops = max(1, trusted_proxy_hops)
 
     def _client_identity(self, request: Request) -> str:
         if self.trust_proxy_headers:
             forwarded = request.headers.get("x-forwarded-for", "").strip()
             if forwarded:
-                first_ip = forwarded.split(",", 1)[0].strip()
-                if first_ip:
-                    return first_ip[:64]
+                parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+                if parts:
+                    # Walk from the right across configured trusted proxies to resist XFF spoofing.
+                    idx = max(0, len(parts) - self.trusted_proxy_hops)
+                    return parts[idx][:64]
         return request.client.host if request.client else "unknown"
 
     def _is_admin_path(self, path: str, method: str) -> bool:
@@ -253,7 +259,16 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             or path.startswith(f"{self.api_prefix}/ranking")
             or path.startswith(f"{self.api_prefix}/metrics")
             or path.startswith(f"{self.api_prefix}/admin")
+            or path.startswith(f"{self.api_prefix}/ingest")
+            or path.startswith(f"{self.api_prefix}/federation/peers")
         ):
+            return True
+        if path.startswith(f"{self.api_prefix}/sources") and method in {
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+        }:
             return True
         if path == f"{self.api_prefix}/settings" and method in {"PUT", "PATCH"}:
             return True
@@ -261,9 +276,10 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         path = request.url.path
+        is_health_probe = path in {f"{self.api_prefix}/health", "/readyz"}
         if (
             request.method != "OPTIONS"
-            and not path.endswith("/health")
+            and not is_health_probe
             and (path.startswith(self.api_prefix) or path == "/opensearch.xml")
         ):
             client_ip = self._client_identity(request)
@@ -285,7 +301,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
         # Allow larger multipart uploads exclusively on /api/v1/ingest/upload
         body_cap = (
-            max(self.max_body_bytes, 10_485_760)
+            max(self.max_body_bytes, self.max_upload_bytes)
             if path.startswith(f"{self.api_prefix}/ingest/upload")
             else self.max_body_bytes
         )

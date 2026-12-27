@@ -11,6 +11,8 @@ interface SearchBarProps {
   recentHistory: LocalHistoryItem[];
   autoFocus?: boolean;
   compact?: boolean;
+  privateMode?: boolean;
+  adminToken?: string;
 }
 
 export function SearchBar({
@@ -20,6 +22,8 @@ export function SearchBar({
   recentHistory,
   autoFocus = false,
   compact = false,
+  privateMode = false,
+  adminToken,
 }: SearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const blurTimerRef = useRef<number | null>(null);
@@ -29,10 +33,12 @@ export function SearchBar({
   const [remoteSuggestions, setRemoteSuggestions] = useState<SuggestItem[]>([]);
 
   const trimmedQuery = query.trim();
-  const localSuggestions: SuggestItem[] = recentHistory.slice(0, 6).map((h) => ({
-    text: h.query,
-    source: 'history',
-  }));
+  const localSuggestions: SuggestItem[] = privateMode
+    ? []
+    : recentHistory.slice(0, 6).map((h) => ({
+        text: h.query,
+        source: 'history',
+      }));
   const suggestions = trimmedQuery ? remoteSuggestions : localSuggestions;
 
   useEffect(() => {
@@ -70,18 +76,25 @@ export function SearchBar({
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetchSuggestions(trimmedQuery, 7, controller.signal);
+        const res = await fetchSuggestions(trimmedQuery, 7, controller.signal, {
+          privateMode,
+          adminToken,
+        });
         if (!controller.signal.aborted) {
-          setRemoteSuggestions(res.suggestions);
+          setRemoteSuggestions(
+            privateMode ? res.suggestions.filter((s) => s.source !== 'history') : res.suggestions,
+          );
           setActiveIndex(-1);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (!controller.signal.aborted) {
-          const matchingLocal = recentHistory
-            .filter((h) => h.query.toLowerCase().includes(trimmedQuery.toLowerCase()))
-            .slice(0, 5)
-            .map((h) => ({ text: h.query, source: 'history' as const }));
+          const matchingLocal = privateMode
+            ? []
+            : recentHistory
+                .filter((h) => h.query.toLowerCase().includes(trimmedQuery.toLowerCase()))
+                .slice(0, 5)
+                .map((h) => ({ text: h.query, source: 'history' as const }));
           setRemoteSuggestions(matchingLocal);
         }
       }
@@ -91,7 +104,7 @@ export function SearchBar({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [trimmedQuery, recentHistory]);
+  }, [trimmedQuery, recentHistory, privateMode, adminToken]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
@@ -158,13 +171,13 @@ export function SearchBar({
             blurTimerRef.current = window.setTimeout(() => setOpen(false), 150);
           }}
           onKeyDown={handleKeyDown}
-          placeholder='Search indexed web… e.g. "neural ranking" -ads site:example.com'
+          placeholder='Search indexed web… e.g. "neural ranking" prog:python -ads site:example.com'
           aria-label="Search query"
           aria-autocomplete="list"
           aria-expanded={open && suggestions.length > 0}
           aria-controls={listboxId}
           aria-activedescendant={activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined}
-          className={`min-w-0 w-full bg-transparent text-[var(--fg)] placeholder:text-[var(--fg-muted)] focus:outline-none ${
+          className={`w-full min-w-0 bg-transparent text-[var(--fg)] placeholder:text-[var(--fg-muted)] focus:outline-none ${
             compact ? 'py-2.5 text-sm' : 'py-3.5 text-base'
           }`}
         />

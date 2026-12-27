@@ -43,6 +43,7 @@ jobs:
       - name: Verify clean Alembic migration & round-trip
         run: |
           PSE_DATABASE_URL="sqlite:///$RUNNER_TEMP/ci_migrate.db" alembic upgrade head
+          PSE_DATABASE_URL="sqlite:///$RUNNER_TEMP/ci_migrate.db" alembic downgrade 0005_v06_platform_upgrade
           PSE_DATABASE_URL="sqlite:///$RUNNER_TEMP/ci_migrate.db" alembic downgrade 0004_v04_rbac_and_queue
           PSE_DATABASE_URL="sqlite:///$RUNNER_TEMP/ci_migrate.db" alembic upgrade head
 
@@ -91,8 +92,11 @@ jobs:
       - name: Production Vite build
         run: pnpm build
 
-      - name: Validate WebExtension MV3 and PWA Service Worker
-        run: node ../scripts/validate_extension.mjs
+      - name: Validate WebExtension MV3, PWA SW, Android & Tauri configs
+        run: |
+          node ../scripts/validate_extension.mjs
+          node ../scripts/validate_android_project.mjs
+          node ../scripts/validate_tauri_config.mjs
 
       - name: Package MV3 extension archives and generate CycloneDX SBOM
         run: |
@@ -108,6 +112,142 @@ jobs:
 
       - name: Dependency audit (pnpm audit)
         run: pnpm audit --audit-level=high
+
+  e2e-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install backend and build frontend
+        run: |
+          pip install -e "./backend[documents]"
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+
+      - name: Install isolated Playwright Chromium
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm --prefix "$RUNNER_TEMP/pw" install --no-save playwright@1.51.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+
+      - name: Run full-stack Playwright E2E suite
+        env:
+          NODE_PATH: ${{ runner.temp }}/pw/node_modules
+          PSE_E2E_ADMIN_TOKEN: "e2e-ci-token-12345"
+          PSE_ADMIN_API_KEY: "e2e-ci-token-12345"
+          PSE_DATABASE_URL: "sqlite:///${{ runner.temp }}/e2e.db"
+          PSE_EMBEDDED_WORKER_ENABLED: "false"
+        run: |
+          (cd backend && alembic upgrade head && uvicorn app.main:app --host 127.0.0.1 --port 8000) > "$RUNNER_TEMP/backend.log" 2>&1 &
+          BACK_PID=$!
+          (cd frontend && pnpm preview --host 127.0.0.1 --port 4173 --strictPort) > "$RUNNER_TEMP/frontend.log" 2>&1 &
+          FRONT_PID=$!
+          trap 'kill $BACK_PID $FRONT_PID 2>/dev/null || true; cat "$RUNNER_TEMP/backend.log" || true; cat "$RUNNER_TEMP/frontend.log" || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:4173/api/v1/health | grep -q '"database_ok":true'; then
+              break
+            fi
+            sleep 1
+          done
+          node frontend/e2e/run_e2e.mjs
+
+  android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Validate Android config and bundle web UI assets
+        run: |
+          node scripts/validate_android_project.mjs
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -r frontend/dist/* android/app/src/main/assets/web/
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+
+      - name: Install Android SDK 35 platform & build tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build & verify Android release APK
+        run: |
+          gradle --no-daemon -p android assembleRelease
+          VERSION=$(python3 -c 'import re,pathlib; print(re.search(r"^version\s*=\s*\"([^\"]+)\"", pathlib.Path("backend/pyproject.toml").read_text(), re.M).group(1))')
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK_SRC"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK_SRC"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK_SRC" | head -n 5
+          mkdir -p dist
+          OUT_APK="dist/PrivateSearchEngine-${VERSION}-android.apk"
+          cp "$APK_SRC" "$OUT_APK"
+          (cd dist && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256")
+          ls -lh dist/
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-apk
+          path: |
+            dist/PrivateSearchEngine-*-android.apk
+            dist/PrivateSearchEngine-*-android.apk.sha256
+          if-no-files-found: error
+
+  helm-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: "v3.17.3"
+
+      - name: Lint and template Helm chart
+        run: |
+          helm lint --strict deploy/helm/private-search-engine
+          helm template pse deploy/helm/private-search-engine --set ingress.enabled=true > "$RUNNER_TEMP/pse-rendered.yaml"
+          test -s "$RUNNER_TEMP/pse-rendered.yaml"
+          grep -q "readOnlyRootFilesystem: true" "$RUNNER_TEMP/pse-rendered.yaml"
+          grep -q "runAsUser: 10001" "$RUNNER_TEMP/pse-rendered.yaml"
+          echo "HELM_CHART_VALID_OK"
 
   postgres-redis-integration:
     runs-on: ubuntu-latest
@@ -197,6 +337,7 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:8000/api/v1/health | grep -q '"database_ok":true'
+          curl -sf http://127.0.0.1:8000/api/v1/health | grep -q '"version":"0.7.0"'
           UNAUTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8000/api/v1/index/rebuild)
           test "$UNAUTH_STATUS" = "401" -o "$UNAUTH_STATUS" = "403"
           UNAUTH_METRICS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/metrics)
@@ -205,6 +346,8 @@ jobs:
           test "$UNAUTH_AUDIT" = "401" -o "$UNAUTH_AUDIT" = "403"
           UNAUTH_KEYS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/api/v1/admin/keys)
           test "$UNAUTH_KEYS" = "401" -o "$UNAUTH_KEYS" = "403"
+          IMG_PROXY=$(curl -s -o /dev/null -w "%{http_code}" 'http://127.0.0.1:8000/api/v1/images/proxy?url=https://example.com/a.png')
+          test "$IMG_PROXY" = "403" -o "$IMG_PROXY" = "404"
           POST_CC=$(curl -sD - -o /dev/null -X POST http://127.0.0.1:8000/api/v1/search -H 'Content-Type: application/json' -d '{"q":"2+3*10","private_mode":true}')
           echo "$POST_CC" | grep -iq '^cache-control:.*no-store'
 
@@ -224,7 +367,7 @@ jobs:
           curl -sf http://127.0.0.1:4173/api/v1/health | grep -q '"database_ok":true'
           curl -sf http://127.0.0.1:4173/opensearch.xml | grep -q 'OpenSearchDescription'
           curl -sf 'http://127.0.0.1:4173/api/v1/search?q=2%2B3*10' | grep -q '"value":"32"'
-          echo "Nginx -> Backend proxy, OpenSearch, POST private search, metrics auth, and Instant Answers verified"
+          echo "Nginx -> Backend proxy, OpenSearch, POST private search, image proxy gate, metrics auth, and Instant Answers verified"
 
       - name: Dump logs and clean up containers
         if: always()

@@ -20,6 +20,10 @@ class HealthResponse(BaseModel):
     embeddings_enabled: bool
     embeddings_available: bool
     embedding_model: str | None = None
+    scheduler_enabled: bool = True
+    federation_enabled: bool = False
+    otel_enabled: bool = False
+    peer_count: int = 0
 
 
 class SnippetSegmentSchema(BaseModel):
@@ -61,6 +65,49 @@ class RankingExplanationSchema(BaseModel):
     signals_summary: list[str]
 
 
+class KnowledgeFactSchema(BaseModel):
+    label: str
+    value: str
+
+
+class KnowledgeEntitySchema(BaseModel):
+    entity_type: str
+    name: str
+    description: str
+    source_url: str
+    source_domain: str
+    source_format: str = "json-ld"
+    facts: list[KnowledgeFactSchema] = Field(default_factory=list)
+    same_as: list[str] = Field(default_factory=list)
+    image_url: str | None = None
+    document_id: int | None = None
+
+
+class ImageMetadataSchema(BaseModel):
+    image_url: str
+    proxy_url: str | None = None
+    alt_text: str = ""
+    mime_type: str | None = None
+    width: int | None = None
+    height: int | None = None
+    license: str | None = None
+    source_page_url: str = ""
+    source_domain: str = ""
+
+
+class CodeSnippetSchema(BaseModel):
+    programming_lang: str | None = None
+    symbols: list[str] = Field(default_factory=list)
+    snippet: str = ""
+    line_count: int = 0
+
+
+class PrfSuggestionSchema(BaseModel):
+    term: str
+    weight: float
+    source: str = "prf"
+
+
 class SearchResultItemSchema(BaseModel):
     document_id: int
     url: str
@@ -84,6 +131,19 @@ class SearchResultItemSchema(BaseModel):
     word_count: int
     score: float
     explanation: RankingExplanationSchema | None = None
+    image_meta: ImageMetadataSchema | None = None
+    code_meta: CodeSnippetSchema | None = None
+    cluster_id: str | None = None
+    cluster_members: list[SearchResultItemSchema] = Field(default_factory=list)
+    federated_peer: str | None = None
+
+
+class ResultClusterSchema(BaseModel):
+    cluster_id: str
+    topic_label: str
+    primary_document_id: int
+    member_count: int
+    members: list[SearchResultItemSchema] = Field(default_factory=list)
 
 
 class FacetBucketSchema(BaseModel):
@@ -94,6 +154,7 @@ class FacetBucketSchema(BaseModel):
 class SearchFacetsSchema(BaseModel):
     domains: list[FacetBucketSchema] = Field(default_factory=list)
     languages: list[FacetBucketSchema] = Field(default_factory=list)
+    programming_langs: list[FacetBucketSchema] = Field(default_factory=list)
 
 
 class InstantAnswerSchema(BaseModel):
@@ -119,18 +180,30 @@ class SearchResponseSchema(BaseModel):
     duration_ms: float
     did_you_mean: str | None = None
     instant_answer: InstantAnswerSchema | None = None
+    knowledge_card: KnowledgeEntitySchema | None = None
     related_queries: list[str] = Field(default_factory=list)
+    prf_terms: list[PrfSuggestionSchema] = Field(default_factory=list)
+    clusters: list[ResultClusterSchema] = Field(default_factory=list)
+    clustered_count: int = 0
+    federated_used: bool = False
+    federated_peers_queried: int = 0
+    federated_peers_failed: int = 0
     facets: SearchFacetsSchema = Field(default_factory=SearchFacetsSchema)
     results: list[SearchResultItemSchema]
+
+
+VerticalName = Literal["all", "web", "news", "documents", "bookmarks", "docs", "images", "code"]
 
 
 class SearchPostRequestSchema(BaseModel):
     q: str = Field(..., min_length=1, max_length=512)
     mode: Literal["keyword", "semantic", "hybrid"] | None = None
-    vertical: Literal["all", "web", "news", "documents", "bookmarks", "docs"] = "all"
+    vertical: VerticalName = "all"
     collection_id: int | None = Field(default=None, ge=1)
     source_id: int | None = Field(default=None, ge=1)
     file_type: str | None = Field(default=None, max_length=32)
+    programming_lang: str | None = Field(default=None, max_length=32)
+    symbol: str | None = Field(default=None, max_length=64)
     page: int = Field(default=1, ge=1, le=500)
     page_size: int | None = Field(default=None, ge=1, le=100)
     domain: str | None = Field(default=None, max_length=255)
@@ -140,8 +213,30 @@ class SearchPostRequestSchema(BaseModel):
     sort: Literal["relevance", "date"] | None = None
     safe_search: Literal["off", "moderate", "strict"] | None = None
     max_per_domain: int = Field(default=0, ge=0, le=10)
+    cluster_duplicates: bool = True
+    enable_prf: bool = False
+    federated: bool = False
     explain: bool = True
     private_mode: bool = True
+
+
+class ExportPostRequestSchema(BaseModel):
+    q: str = Field(..., min_length=1, max_length=512)
+    format: Literal["json", "csv"] = "json"
+    mode: Literal["keyword", "semantic", "hybrid"] | None = None
+    vertical: VerticalName = "all"
+    collection_id: int | None = Field(default=None, ge=1)
+    source_id: int | None = Field(default=None, ge=1)
+    file_type: str | None = Field(default=None, max_length=32)
+    programming_lang: str | None = Field(default=None, max_length=32)
+    limit: int = Field(default=50, ge=1, le=100)
+    domain: str | None = Field(default=None, max_length=255)
+    language: str | None = Field(default=None, max_length=32)
+    date_from: date | None = None
+    date_to: date | None = None
+    sort: Literal["relevance", "date"] | None = None
+    safe_search: Literal["off", "moderate", "strict"] | None = None
+    max_per_domain: int = Field(default=0, ge=0, le=10)
 
 
 class SuggestItemSchema(BaseModel):
@@ -184,6 +279,9 @@ class DocumentDetailSchema(BaseModel):
     token_count: int
     is_duplicate_of_id: int | None = None
     is_cached_extract: bool = True
+    entities: list[KnowledgeEntitySchema] = Field(default_factory=list)
+    images: list[ImageMetadataSchema] = Field(default_factory=list)
+    code_symbols: list[str] = Field(default_factory=list)
     crawled_at: datetime
     indexed_at: datetime | None = None
 
@@ -241,6 +339,12 @@ class SettingsResponseSchema(BaseModel):
     history_retention_days: int
     store_search_history: bool = False
     offline_cache_enabled: bool = False
+    federation_enabled: bool = False
+    clustering_enabled: bool = True
+    prf_enabled: bool = False
+    allow_external_image_previews: bool = False
+    otel_enabled: bool = False
+    backup_backend: str = "sqlite"
     embeddings_enabled: bool
     embeddings_available: bool
     embedding_model_name: str
@@ -264,6 +368,11 @@ class SettingsUpdateSchema(BaseModel):
     history_retention_days: int | None = Field(default=None, ge=0, le=3650)
     store_search_history: bool | None = None
     offline_cache_enabled: bool | None = None
+    federation_enabled: bool | None = None
+    clustering_enabled: bool | None = None
+    prf_enabled: bool | None = None
+    allow_external_image_previews: bool | None = None
+    otel_enabled: bool | None = None
     embeddings_enabled: bool | None = None
     embedding_model_name: str | None = Field(default=None, min_length=1, max_length=255)
 
@@ -321,6 +430,8 @@ class CrawlJobResponseSchema(BaseModel):
     worker_id: str | None = None
     heartbeat_at: datetime | None = None
     collection_id: int | None = None
+    source_id: int | None = None
+    owner_id: str | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
     created_at: datetime
@@ -368,6 +479,9 @@ class BackupResponseSchema(BaseModel):
     size_bytes: int
     sha256: str
     verified: bool = False
+    backend: str = "sqlite"
+    target_type: str = "local"
+    target_uri: str = ""
     integrity_note: str = ""
     created_at: datetime
 

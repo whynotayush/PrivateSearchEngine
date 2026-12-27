@@ -29,23 +29,20 @@ from app.database.models import (
     Bookmark,
     Collection,
     ContentSource,
-    CrawlJob,
     Document,
     SavedSearch,
     SearchSession,
 )
-from app.database.repositories import CrawlJobRepository
 from app.ingestion.doc_parsers import (
-    SUPPORTED_EXTENSIONS,
     DocumentIngestionError,
     compute_bytes_sha256,
     parse_local_document,
-    safe_resolve_within_roots,
 )
+from app.ingestion.local_sync import ingest_local_dir_sync
 from app.security.auth import AuthPrincipal
 from app.security.network_safety import UnsafeTargetError, validate_url_target
 from app.services.audit import extract_actor_token, record_audit_event
-from app.worker import enqueue_crawl_job_task
+from app.services.source_scheduler import dispatch_source_sync, finalize_source_schedule
 
 
 def ensure_collection_access(
@@ -202,6 +199,25 @@ def _is_valid_http_or_local_uri(url: str) -> bool:
     return url.startswith(("http://", "https://"))
 
 
+def _validate_domain_filters(domains: list[str]) -> list[str]:
+    clean: list[str] = []
+    for raw in domains:
+        d = raw.strip().lower().rstrip(".")
+        if not d:
+            continue
+        if (
+            "://" in d
+            or "/" in d
+            or any(ch.isspace() or ord(ch) < 32 for ch in d)
+            or d in {"localhost", "local", "internal"}
+            or d.endswith((".localhost", ".local", ".internal"))
+            or len(d) > 253
+        ):
+            raise HTTPException(status_code=400, detail=f"Invalid domain filter: '{raw}'")
+        clean.append(d)
+    return clean
+
+
 # --- Collections ---
 
 
@@ -215,20 +231,23 @@ def list_collections(container: ContainerDep, principal: ReadAuthDep) -> list[Co
                 (Collection.owner_id == principal.owner_id) | (Collection.is_public.is_(True))
             )
         rows = list(session.scalars(stmt))
-        doc_counts = dict(
-            session.execute(
-                select(Document.collection_id, func.count())
-                .where(Document.collection_id.is_not(None), Document.is_duplicate_of_id.is_(None))
-                .group_by(Document.collection_id)
-            ).all()
+        doc_stmt = (
+            select(Document.collection_id, func.count())
+            .where(Document.collection_id.is_not(None), Document.is_duplicate_of_id.is_(None))
+            .group_by(Document.collection_id)
         )
-        src_counts = dict(
-            session.execute(
-                select(ContentSource.collection_id, func.count())
-                .where(ContentSource.collection_id.is_not(None))
-                .group_by(ContentSource.collection_id)
-            ).all()
+        src_stmt = (
+            select(ContentSource.collection_id, func.count())
+            .where(ContentSource.collection_id.is_not(None))
+            .group_by(ContentSource.collection_id)
         )
+        if mode == "multi_user" and "admin" not in principal.scopes:
+            doc_stmt = doc_stmt.where(
+                Document.owner_id.is_(None) | (Document.owner_id == principal.owner_id)
+            )
+            src_stmt = src_stmt.where(ContentSource.owner_id == principal.owner_id)
+        doc_counts = dict(session.execute(doc_stmt).all())
+        src_counts = dict(session.execute(src_stmt).all())
     return [
         CollectionSchema(
             id=r.id,
@@ -248,6 +267,7 @@ def list_collections(container: ContainerDep, principal: ReadAuthDep) -> list[Co
 @router.post("/collections", response_model=CollectionSchema, status_code=status.HTTP_201_CREATED)
 def create_collection(
     payload: CollectionCreateSchema,
+    request: Request,
     container: ContainerDep,
     principal: IndexAuthDep,
 ) -> CollectionSchema:
@@ -262,6 +282,13 @@ def create_collection(
         )
         session.add(row)
         session.flush()
+        record_audit_event(
+            session,
+            action="collection_create",
+            target=f"collection:{row.id}",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"owner={owner_id}",
+        )
         return CollectionSchema(
             id=row.id,
             name=row.name,
@@ -325,12 +352,19 @@ def update_collection(
 @router.delete("/collections/{collection_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_collection(
     collection_id: int,
+    request: Request,
     container: ContainerDep,
     principal: IndexAuthDep,
 ) -> None:
     with container.db.session() as session:
         row = ensure_collection_access(
             session, collection_id, principal, container.settings.deployment_mode
+        )
+        record_audit_event(
+            session,
+            action="collection_delete",
+            target=f"collection:{collection_id}",
+            actor_token=extract_actor_token(request.headers),
         )
         session.delete(row)
     container.bump_corpus_revision()
@@ -371,12 +405,14 @@ def list_sources(container: ContainerDep, principal: ReadAuthDep) -> list[Conten
 @router.post("/sources", response_model=ContentSourceSchema, status_code=status.HTTP_201_CREATED)
 def create_source(
     payload: ContentSourceCreateSchema,
+    request: Request,
     container: ContainerDep,
     principal: IndexAuthDep,
 ) -> ContentSourceSchema:
     mode = container.settings.deployment_mode
     owner_id = _tenant_owner(principal, mode)
     locator = payload.locator.strip()
+    allowed_domains = _validate_domain_filters(payload.allowed_domains)
     if payload.source_type in {"web", "sitemap", "rss", "atom", "url"}:
         try:
             validate_url_target(
@@ -394,6 +430,8 @@ def create_source(
                 detail="local_dir sources require PSE_LOCAL_INGEST_DIRS to be configured.",
             )
         resolved = Path(locator).expanduser().resolve()
+        if not resolved.is_dir():
+            raise HTTPException(status_code=400, detail="Target path is not an existing directory.")
         if not any(resolved.is_relative_to(Path(r).expanduser().resolve()) for r in roots):
             raise HTTPException(
                 status_code=400,
@@ -409,13 +447,20 @@ def create_source(
             source_type=payload.source_type,
             locator=locator,
             collection_id=payload.collection_id,
-            allowed_domains_json=json.dumps([d.lower().strip() for d in payload.allowed_domains]),
+            allowed_domains_json=json.dumps(allowed_domains),
             enabled=payload.enabled,
             schedule_minutes=payload.schedule_minutes,
             owner_id=owner_id,
         )
         session.add(row)
         session.flush()
+        record_audit_event(
+            session,
+            action="source_create",
+            target=f"source:{row.id}",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"type={row.source_type}",
+        )
         return ContentSourceSchema(
             id=row.id,
             name=row.name,
@@ -441,45 +486,57 @@ async def sync_source(
     container: ContainerDep,
     principal: CrawlAuthDep,
 ) -> dict[str, object]:
-    """Queue a synchronization crawl job for a web/sitemap/RSS/Atom/URL source."""
+    """Dispatch a sync for web, sitemap, RSS, Atom, URL, or local_dir sources."""
     mode = container.settings.deployment_mode
     with container.db.session() as session:
         src = session.get(ContentSource, source_id)
         if src is None or not _can_access(src.owner_id, principal, mode):
             raise HTTPException(status_code=404, detail="Source not found.")
-        if src.source_type not in {"web", "sitemap", "rss", "atom", "url"}:
+        if src.source_type not in {"web", "sitemap", "rss", "atom", "url", "local_dir"}:
             raise HTTPException(
                 status_code=400,
-                detail="Use /ingest/local-dir or /ingest/upload for local document sources.",
+                detail="Use /ingest/upload for manual upload sources.",
             )
-        allowed = json.loads(src.allowed_domains_json or "[]")
-        job: CrawlJob = CrawlJobRepository(session).create_job(
-            seed_urls=[src.locator],
-            max_depth=0 if src.source_type == "url" else 1,
-            max_pages=25,
-            allowed_domains=allowed,
-            blocked_domains=[],
-            collection_id=src.collection_id,
-            status="queued",
+        session.expunge(src)
+
+    try:
+        sync_status, job_id, err = await dispatch_source_sync(container, src)
+    except Exception as exc:
+        await asyncio.to_thread(
+            finalize_source_schedule,
+            container,
+            source_id=source_id,
+            status="error",
+            job_id=None,
+            error=str(exc)[:500],
         )
-        job_id = job.id
-        locator = src.locator
-        src.status = "queued"
-        src.last_synced_at = datetime.now(UTC)
+        raise HTTPException(status_code=502, detail=f"Source sync failed: {exc}") from exc
+
+    await asyncio.to_thread(
+        finalize_source_schedule,
+        container,
+        source_id=source_id,
+        status=sync_status,
+        job_id=job_id,
+        error=err,
+    )
+    with container.db.session() as session:
         record_audit_event(
             session,
             action="source_sync",
             target=f"source:{source_id}",
             actor_token=extract_actor_token(request.headers),
-            detail=f"crawl_job={job_id}",
+            detail=f"status={sync_status};job={job_id}",
         )
-    await asyncio.to_thread(enqueue_crawl_job_task, container, job_id=job_id, seed_urls=[locator])
-    return {"source_id": source_id, "crawl_job_id": job_id, "status": "queued"}
+    if sync_status == "error":
+        raise HTTPException(status_code=400, detail=err or "Source sync failed.")
+    return {"source_id": source_id, "crawl_job_id": job_id, "status": sync_status}
 
 
 @router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_source(
     source_id: int,
+    request: Request,
     container: ContainerDep,
     principal: IndexAuthDep,
 ) -> None:
@@ -488,6 +545,12 @@ def delete_source(
         src = session.get(ContentSource, source_id)
         if src is None or not _can_access(src.owner_id, principal, mode):
             raise HTTPException(status_code=404, detail="Source not found.")
+        record_audit_event(
+            session,
+            action="source_delete",
+            target=f"source:{source_id}",
+            actor_token=extract_actor_token(request.headers),
+        )
         session.delete(src)
 
 
@@ -496,13 +559,14 @@ def delete_source(
 
 @router.post("/ingest/upload", response_model=IngestResultSchema, status_code=201)
 async def ingest_uploaded_document(
+    request: Request,
     container: ContainerDep,
     principal: IndexAuthDep,
     file: Annotated[UploadFile, File()],
     collection_id: Annotated[int | None, Form()] = None,
     source_id: Annotated[int | None, Form()] = None,
 ) -> IngestResultSchema:
-    """Safely parse and index an uploaded PDF, DOCX, TXT, Markdown, or HTML file."""
+    """Safely parse and index an uploaded PDF, DOCX, TXT, Markdown, HTML, or code file."""
     raw_name = Path(file.filename or "upload.txt").name
     data = await file.read(container.settings.max_upload_bytes + 1)
     if len(data) > container.settings.max_upload_bytes:
@@ -523,26 +587,51 @@ async def ingest_uploaded_document(
 
     mode = container.settings.deployment_mode
     doc_owner = principal.owner_id if mode == "multi_user" else None
+    emb_status = container.model_manager.status()
     with container.ingest_lock, container.db.session() as session:
         if collection_id is not None:
             ensure_collection_access(session, collection_id, principal, mode)
+        src: ContentSource | None = None
+        if source_id is not None:
+            src = session.get(ContentSource, source_id)
+            if src is None or not _can_access(src.owner_id, principal, mode):
+                raise HTTPException(status_code=404, detail="Source not found.")
         doc = container.document_indexer.index_parsed_page(
             session,
             ingested.parsed_page,
             http_status=200,
-            doc_type="document",
+            doc_type=ingested.doc_type,
             source_id=source_id,
             collection_id=collection_id,
             file_type=ingested.file_type,
             programming_lang=ingested.programming_lang,
             owner_id=doc_owner,
         )
-        if source_id is not None:
-            src = session.get(ContentSource, source_id)
-            if src is not None and _can_access(src.owner_id, principal, mode):
-                src.doc_count += 1
-                src.last_synced_at = datetime.now(UTC)
+        if (
+            emb_status.enabled
+            and emb_status.available
+            and container.embedding_generator.ensure_document_embedding(session, doc)
+        ):
+            container.vector_store.invalidate_cache()
+        if src is not None:
+            src.doc_count = int(
+                session.scalar(
+                    select(func.count(Document.id)).where(
+                        Document.source_id == src.id,
+                        Document.is_duplicate_of_id.is_(None),
+                    )
+                )
+                or 0
+            )
+            src.last_synced_at = datetime.now(UTC)
         doc_id = doc.id
+        record_audit_event(
+            session,
+            action="ingest_upload",
+            target=f"document:{doc_id}",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"file_type={ingested.file_type};doc_type={ingested.doc_type}",
+        )
     container.bump_corpus_revision()
     return IngestResultSchema(indexed_count=1, document_ids=[doc_id])
 
@@ -550,79 +639,54 @@ async def ingest_uploaded_document(
 @router.post("/ingest/local-dir", response_model=IngestResultSchema)
 async def ingest_local_directory(
     payload: LocalDirIngestSchema,
+    request: Request,
     container: ContainerDep,
     principal: IndexAuthDep,
 ) -> IngestResultSchema:
     """Index supported files inside an explicitly allowlisted PSE_LOCAL_INGEST_DIRS root."""
-    roots = container.settings.local_ingest_dirs
-    if not roots:
-        raise HTTPException(
-            status_code=400,
-            detail="Local directory ingestion disabled until PSE_LOCAL_INGEST_DIRS is configured.",
-        )
-
-    def _collect_candidates() -> tuple[bool, bool, list[Path]]:
-        resolved_dir = Path(payload.directory_path).expanduser().resolve()
-        if not resolved_dir.is_dir():
-            return False, False, []
-        allowed = any(resolved_dir.is_relative_to(Path(r).expanduser().resolve()) for r in roots)
-        if not allowed:
-            return True, False, []
-        it = resolved_dir.rglob("*") if payload.recursive else resolved_dir.glob("*")
-        return True, True, sorted(it)
-
-    exists_dir, allowed_dir, candidates = await asyncio.to_thread(_collect_candidates)
-    if not exists_dir:
-        raise HTTPException(status_code=400, detail="Target path is not an existing directory.")
-    if not allowed_dir:
-        raise HTTPException(
-            status_code=400,
-            detail="Directory escapes configured PSE_LOCAL_INGEST_DIRS boundaries.",
-        )
-
-    doc_ids: list[int] = []
-    skipped: list[str] = []
     mode = container.settings.deployment_mode
     doc_owner = principal.owner_id if mode == "multi_user" else None
+    with container.db.session() as session:
+        if payload.collection_id is not None:
+            ensure_collection_access(session, payload.collection_id, principal, mode)
+        if payload.source_id is not None:
+            src = session.get(ContentSource, payload.source_id)
+            if src is None or not _can_access(src.owner_id, principal, mode):
+                raise HTTPException(status_code=404, detail="Source not found.")
 
-    for candidate in candidates:
-        if len(doc_ids) >= payload.max_files:
-            break
-        if candidate.suffix.lower() not in SUPPORTED_EXTENSIONS:
-            continue
-        try:
-            safe_file = safe_resolve_within_roots(candidate, roots)
-            data = safe_file.read_bytes()
-            rel_name = quote(safe_file.name)
-            sha_prefix = compute_bytes_sha256(data)[:16]
-            ingested = await asyncio.to_thread(
-                parse_local_document,
-                filename=safe_file.name,
-                data=data,
-                source_url=f"https://local.invalid/files/{sha_prefix}/{rel_name}",
-                max_bytes=container.settings.max_upload_bytes,
-            )
-            with container.ingest_lock, container.db.session() as session:
-                if payload.collection_id is not None:
-                    ensure_collection_access(session, payload.collection_id, principal, mode)
-                doc = container.document_indexer.index_parsed_page(
-                    session,
-                    ingested.parsed_page,
-                    http_status=200,
-                    doc_type="document",
-                    source_id=payload.source_id,
-                    collection_id=payload.collection_id,
-                    file_type=ingested.file_type,
-                    programming_lang=ingested.programming_lang,
-                    owner_id=doc_owner,
-                )
-                doc_ids.append(doc.id)
-        except (DocumentIngestionError, OSError) as exc:
-            skipped.append(f"{candidate.name}: {exc}")
+    try:
+        ingested, _skipped, _failed, errors = await asyncio.to_thread(
+            ingest_local_dir_sync,
+            container,
+            directory_path=payload.directory_path,
+            recursive=payload.recursive,
+            max_files=payload.max_files,
+            collection_id=payload.collection_id,
+            source_id=payload.source_id,
+            owner_id=doc_owner,
+        )
+    except DocumentIngestionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"Directory error: {exc}") from exc
 
-    if doc_ids:
-        container.bump_corpus_revision()
-    return IngestResultSchema(indexed_count=len(doc_ids), document_ids=doc_ids, skipped=skipped)
+    with container.db.session() as session:
+        doc_stmt = select(Document.id).where(Document.doc_type.in_(["document", "code"]))
+        if payload.source_id is not None:
+            doc_stmt = doc_stmt.where(Document.source_id == payload.source_id)
+        if payload.collection_id is not None:
+            doc_stmt = doc_stmt.where(Document.collection_id == payload.collection_id)
+        recent_ids = [
+            int(i) for i in session.scalars(doc_stmt.order_by(Document.id.desc()).limit(ingested))
+        ]
+        record_audit_event(
+            session,
+            action="ingest_local_dir",
+            target=f"source:{payload.source_id or 'ad_hoc'}",
+            actor_token=extract_actor_token(request.headers),
+            detail=f"indexed={ingested};errors={len(errors)}",
+        )
+    return IngestResultSchema(indexed_count=ingested, document_ids=recent_ids, skipped=errors)
 
 
 # --- Saved Searches ---
@@ -630,7 +694,11 @@ async def ingest_local_directory(
 
 @router.get("/saved-searches", response_model=list[SavedSearchSchema])
 def list_saved_searches(
-    response: Response, container: ContainerDep, principal: ReadAuthDep
+    response: Response,
+    container: ContainerDep,
+    principal: ReadAuthDep,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=10000),
 ) -> list[SavedSearchSchema]:
     response.headers["Cache-Control"] = "no-store, private"
     owner_id = _tenant_owner(principal, container.settings.deployment_mode)
@@ -640,6 +708,8 @@ def list_saved_searches(
                 select(SavedSearch)
                 .where(SavedSearch.owner_id == owner_id)
                 .order_by(SavedSearch.id.desc())
+                .limit(limit)
+                .offset(offset)
             )
         )
     return [
@@ -713,11 +783,15 @@ def list_bookmarks(
     container: ContainerDep,
     principal: ReadAuthDep,
     q: str | None = Query(default=None, max_length=128),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=10000),
 ) -> list[BookmarkSchema]:
     response.headers["Cache-Control"] = "no-store, private"
     owner_id = _tenant_owner(principal, container.settings.deployment_mode)
     with container.db.session() as session:
         stmt = select(Bookmark).where(Bookmark.owner_id == owner_id).order_by(Bookmark.id.desc())
+        if not (q and q.strip()):
+            stmt = stmt.limit(limit).offset(offset)
         rows = list(session.scalars(stmt))
     if q and q.strip():
         needle = q.strip().lower()
@@ -725,7 +799,7 @@ def list_bookmarks(
             r
             for r in rows
             if needle in r.title.lower() or needle in r.url.lower() or needle in r.notes.lower()
-        ]
+        ][offset : offset + limit]
     return [
         BookmarkSchema(
             id=r.id,
@@ -755,6 +829,15 @@ def create_bookmark(
     with container.db.session() as session:
         if payload.collection_id is not None:
             ensure_collection_access(session, payload.collection_id, principal, mode)
+        if payload.document_id is not None:
+            doc = session.get(Document, payload.document_id)
+            if doc is None or (
+                mode == "multi_user"
+                and "admin" not in principal.scopes
+                and doc.owner_id is not None
+                and doc.owner_id != principal.owner_id
+            ):
+                raise HTTPException(status_code=404, detail="Referenced document not found.")
         row = Bookmark(
             document_id=payload.document_id,
             url=clean_url,
@@ -828,7 +911,11 @@ def delete_bookmark(
 
 @router.get("/sessions", response_model=list[SessionSchema])
 def list_sessions(
-    response: Response, container: ContainerDep, principal: ReadAuthDep
+    response: Response,
+    container: ContainerDep,
+    principal: ReadAuthDep,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=10000),
 ) -> list[SessionSchema]:
     response.headers["Cache-Control"] = "no-store, private"
     owner_id = _tenant_owner(principal, container.settings.deployment_mode)
@@ -838,6 +925,8 @@ def list_sessions(
                 select(SearchSession)
                 .where(SearchSession.owner_id == owner_id)
                 .order_by(SearchSession.id.desc())
+                .limit(limit)
+                .offset(offset)
             )
         )
     return [

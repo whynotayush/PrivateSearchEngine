@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from app.indexing.language_profiles import LANGUAGE_STOPWORDS, normalize_lang_code
 from app.indexing.tokenizer import ENGLISH_STOPWORDS, TextAnalyzer
 
-_SURFACE_WORD_RE = re.compile(r"[^\W_\d]{3,28}", re.UNICODE)
+_SURFACE_WORD_RE = re.compile(r"(?:[^\W_\d]|[\u0900-\u0d7f]){2,28}", re.UNICODE)
 
 
 def extract_related_terms(
@@ -16,12 +17,15 @@ def extract_related_terms(
     query_terms: set[str],
     analyzer: TextAnalyzer,
     limit: int = 5,
+    language: str | None = None,
 ) -> list[str]:
     """Extract co-occurring salient terms from top matching titles/headings (zero network)."""
     if not docs_text or limit <= 0:
         return []
 
-    stemmed_query = {analyzer.normalize_term(t) for t in query_terms if t} | {
+    lang = normalize_lang_code(language)
+    active_sw = ENGLISH_STOPWORDS | LANGUAGE_STOPWORDS.get(lang, frozenset())
+    stemmed_query = {analyzer.normalize_term(t, language=lang) for t in query_terms if t} | {
         t.lower() for t in query_terms if t
     }
 
@@ -32,9 +36,9 @@ def extract_related_terms(
         for match in _SURFACE_WORD_RE.finditer(text):
             raw = match.group(0)
             low = raw.lower()
-            if low in ENGLISH_STOPWORDS or low in stemmed_query:
+            if len(low) < 2 or low in active_sw or low in stemmed_query:
                 continue
-            norm = analyzer.normalize_term(low)
+            norm = analyzer.normalize_term(low, language=lang)
             if not norm or norm in stemmed_query or norm in seen_in_doc:
                 continue
             seen_in_doc.add(norm)
@@ -42,6 +46,5 @@ def extract_related_terms(
             if norm not in display_form:
                 display_form[norm] = low
 
-    # Require occurrence in at least 1 doc; prefer terms appearing across multiple top hits
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], display_form[kv[0]]))
     return [display_form[norm] for norm, _ in ranked[:limit]]
