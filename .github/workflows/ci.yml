@@ -207,7 +207,7 @@ jobs:
           yes | "$SDKMGR" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
           "$SDKMGR" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
 
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: "8.11.1"
 
